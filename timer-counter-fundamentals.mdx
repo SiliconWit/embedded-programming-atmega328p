@@ -311,7 +311,7 @@ DDRD |= (1 << PD6);    /* OC0A output */
 ```
 
 :::tip[Instrument it]
-A timer can also count pulses that come from outside, and then it is a measuring instrument: Timer1 counts edges on pin T1 (PD5) when its clock select bits choose the external pin. Give it the pulses of a Hall sensor that watches a magnet on a shaft, and it counts revolutions: a tachometer. The same method on the pulse output of a flow meter reads litres per minute. The ATmega328P measures it (the [sensor interfacing course](/education/sensor-actuator-interfacing-stm32/) wires such sensors), and an [ESP32 or STM32 link](/education/iot-systems/) can [log RPM or flow](https://siliconwit.io) to catch a belt slipping or a pump losing prime.
+A timer can also count pulses that come from outside, and then it is a measuring instrument: Timer1 counts edges on pin T1 (PD5) when its clock select bits choose the external pin. Give it the pulses of a Hall sensor that watches a magnet on a shaft, and it counts revolutions: a tachometer. The same method on the pulse output of a flow meter reads litres per minute. The ATmega328P measures it (the [sensor interfacing course](/education/sensor-actuator-interfacing-stm32/) wires such sensors), and an [ESP32 or STM32 link](/education/iot-systems/) can log RPM or flow to [a broker you run](/education/iot-systems/mqtt-broker-setup-secure-connection/) to catch a belt slipping or a pump losing prime.
 :::
 
 ## Exercises
