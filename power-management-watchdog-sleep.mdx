@@ -600,10 +600,212 @@ The lives of over 10 years are theory: at a few microamps, the limit is the loss
 <InArticleAd />
 
 
-1. Add a "low battery" warning: wake every 30 minutes, read the battery voltage via the internal bandgap reference trick (measure 1.1V bandgap against VCC), and if VCC drops below 2.4V, blink the LED rapidly.
-2. Replace the reed switch with a PIR motion sensor. The sensor's digital output goes high on motion. Keep it on the pin-change interrupt of PD2: INT0 wakes the chip from power-down only on a low level, so a rising output on INT0 would not wake it.
-3. Add a "reset counter" feature: if the button is held during power-up (reed switch closed), clear the EEPROM counter to zero and confirm with a long LED flash. This lets you start fresh after checking the count.
-4. Measure and compare the sleep current with and without BOD disabled, with and without the analog comparator disabled, and with floating pins vs. pulled-up pins. Document the contribution of each source.
+The exercises use this lesson's numbers: two AA cells of 2,500 mAh at 3 V, power-down with the watchdog about 4.5 µA, an awake chip at 8 MHz about 3 to 5 mA, watchdog periods from 16 ms to 8 s with an oscillator that can be 10 percent off, and 100,000 writes for each EEPROM byte. Average current is each current times the share of time it flows, added up. An answer box takes hex (0x...) or decimal.
+
+### Exercise 1: A low battery warning with no extra parts
+
+The door alert must warn before its cells fall below 2.4 V, where 8 MHz is no longer safe. There is no pin to spare for a divider, and none is needed: with AVcc (that is, the battery) as the reference, the ADC can measure the chip's internal 1.1 V bandgap, and the reading rises as the battery falls.
+
+**Given:**
+- ADMUX: REFS0 (bit 6) for AVcc; MUX3:0 = 1110 selects the 1.1 V bandgap
+- $\text{adc} = 1.1 \times 1024 / V_{CC}$
+- Warn below 2.4 V; fresh cells 3.0 V; one reading in the field is 420
+
+**Find:** ADMUX, the reading with fresh cells, the reading at 2.4 V, and the battery voltage for a reading of 420.
+
+<details>
+<summary>**Solution**</summary>
+
+<Steps>
+
+1. **ADMUX.** $64 + 14 = 78$ = 0x4E. ✅
+
+2. **Fresh cells.** $1.1 \times 1024 / 3.0 = 375$. ✅
+
+3. **At 2.4 V.** $1.1 \times 1024 / 2.4 = 469.3$: warn when the reading is 470 or more. ✅
+
+4. **A reading of 420.** $1.1 \times 1024 / 420 = 2.68$ V: no warning yet. ✅
+
+5. **The code.** The bandgap needs about 1 ms to settle after it is selected, so throw the first reading away:
+
+   ```c
+   ADMUX  = (1 << REFS0) | 0x0E;          /* 0x4E: measure 1.1 V against VCC */
+   ADCSRA = (1 << ADEN) | 0x07;           /* on, /128 at 8 MHz: 62.5 kHz */
+   _delay_ms(1);
+   adc_once();                             /* discard: start, wait for ADSC, read ADC */
+   if (adc_once() >= 470) low_battery = 1;
+   ADCSRA &= ~(1 << ADEN);                 /* off again before sleep */
+   ```
+   ✅
+
+6. **Answer and check.** <span data-check="78" data-tol="0.5" data-label="ADMUX (hex is fine)" /> <span data-check="375" data-tol="1" data-label="Reading at 3.0 V" /> <span data-check="469.3" data-tol="1" data-label="Reading at 2.4 V" /> <span data-check="2.68" data-unit="V" data-label="Battery for a reading of 420" /> The bandgap lies between 1.0 and 1.2 V on a given chip: measure VCC once with a meter and store the chip's own value in EEPROM. ✅
+
+</Steps>
+
+</details>
+
+### Exercise 2: How long does a soil probe node last?
+
+A node in a tree nursery measures soil moisture once a minute and logs the value. It sleeps in power-down and wakes on the 8 s watchdog. Seven wakes in eight only count and sleep again; the eighth powers the probe, waits for it to settle, reads it and stores the value.
+
+```text title="Exercise 2: one 64 s cycle"
+ mA
+ 10 ┤                            ┌┐
+  3 ┤ │   │   │   │   │   │   │  ││
+  0 ┼─┴───┴───┴───┴───┴───┴───┴──┴┴──
+     8   16  24  32  40  48  56  64 s
+```
+
+**Given:**
+- Cycle 64 s; sleep 4.5 µA
+- 7 short wakes: 1 ms each at 3 mA
+- 1 measuring wake: 200 ms at 10 mA (chip 5 mA, probe 5 mA)
+- Batteries 2,500 mAh
+
+**Find:** the charge of each part in one cycle, the average current, the share of the measuring wake, and the battery life.
+
+<details>
+<summary>**Solution**</summary>
+
+<Steps>
+
+1. **Short wakes.** $7 \times 0.001 \times 3 = 0.021$ mC, 21 µC. ✅
+
+2. **Measuring wake.** $0.2 \times 10 = 2.0$ mC, 2,000 µC. ✅
+
+3. **Sleep.** $(64 - 0.207) \times 4.5\ \mu\text{A} = 287$ µC. ✅
+
+4. **Average.** $(21 + 2{,}000 + 287) / 64 = 36.1$ µA. The measuring wake is 87 percent of it. ✅
+
+5. **Life.** $2{,}500 / 0.0361 = 69{,}300$ h, 7.9 years. Cutting the probe's settling to 50 ms gives 12.6 µA, beyond the cells' own shelf life. ✅
+
+6. **Answer and check.** <span data-check="21" data-unit="µC" data-label="Short wakes" /> <span data-check="2000" data-unit="µC" data-label="Measuring wake" /> <span data-check="287" data-unit="µC" data-label="Sleep" /> <span data-check="36.1" data-unit="µA" data-label="Average current" /> <span data-check="7.9" data-unit="years" data-label="Battery life" /> Look first at the largest charge: here it is the probe, not the sleep current, so a shorter warm-up saves more than any register setting. ✅
+
+</Steps>
+
+</details>
+
+### Exercise 3: A report every 15 minutes
+
+A cold-chain box logs its temperature every 15 minutes from 8 s watchdog wakes. If the program hangs, the watchdog must instead reset the chip after 2 s. WDTCSR holds WDIE in bit 6, WDP3 in bit 5, WDE in bit 3 and WDP2:0 in bits 2 to 0; 8 s is WDP3 and WDP0, 2 s is WDP2, WDP1 and WDP0.
+
+**Given:**
+- Interval 15 minutes = 900 s; watchdog wake every 8 s, oscillator up to ±10 percent off
+- Interrupt mode: WDIE set, WDE clear; reset mode: WDE set, WDIE clear
+
+**Find:** WDTCSR for the 8 s interrupt, the number of wakes to count, the real interval at the two limits of the oscillator, and WDTCSR for the 2 s reset.
+
+<details>
+<summary>**Solution**</summary>
+
+<Steps>
+
+1. **8 s interrupt.** $64 + 32 + 1 = 97$ = 0x61. ✅
+
+2. **Wakes.** $900 / 8 = 112.5$, so count 113 (904 s). ✅
+
+3. **Real interval.** $113 \times 8 \times 0.9 = 814$ s, 13.6 min; $\times 1.1$: 994 s, 16.6 min. A log that must line up with a reference keeps the time from a crystal, and the watchdog only wakes. ✅
+
+4. **2 s reset.** $8 + 4 + 2 + 1 = 15$ = 0x0F. The code:
+
+   ```c
+   cli(); wdt_reset();
+   WDTCSR |= (1 << WDCE) | (1 << WDE);
+   WDTCSR = (1 << WDIE) | (1 << WDP3) | (1 << WDP0);   /* 0x61: wake each 8 s */
+
+   ISR(WDT_vect) { if (++wakes >= 113) { wakes = 0; report_due = 1; } }
+   ```
+   ✅
+
+5. **Answer and check.** <span data-check="97" data-tol="0.5" data-label="WDTCSR, 8 s interrupt (hex is fine)" /> <span data-check="113" data-tol="0" data-label="Wakes to count" /> <span data-check="13.6" data-unit="min" data-label="Shortest real interval" /> <span data-check="16.6" data-unit="min" data-label="Longest real interval" /> <span data-check="15" data-tol="0.5" data-label="WDTCSR, 2 s reset (hex is fine)" /> Measure the real 8 s on one board with a stopwatch over 10 wakes, and correct the count. ✅
+
+</Steps>
+
+</details>
+
+### Exercise 4: A start counter that wears out the EEPROM
+
+A borehole pump controller counts pump starts in EEPROM so the count survives a power cut. The pump starts up to 60 times an hour, and the count is a 16-bit word written at every start with `eeprom_update_word()`. Its low byte changes at every start.
+
+**Given:**
+- 60 starts an hour, all day: 1,440 a day
+- 100,000 writes for each EEPROM byte
+- Planned life of the controller 10 years; EEPROM 1,024 bytes
+
+**Find:** how long one location lasts, the number of locations to rotate over for 10 years, the power-of-two number you would use, and its life.
+
+<details>
+<summary>**Solution**</summary>
+
+<Steps>
+
+1. **One location.** $100{,}000 / 1{,}440 = 69.4$ days. ✅
+
+2. **Locations for 10 years.** $10 \times 365 \times 1{,}440 / 100{,}000 = 52.6$, so 53. ✅
+
+3. **The choice.** 64 slots of 2 bytes, 128 of the 1,024 bytes: $64 \times 100{,}000 / 1{,}440 / 365 = 12.2$ years. ✅
+
+4. **The code.** Write each count to the next slot; at start-up the largest value is the count:
+
+   ```c
+   #define SLOTS 64
+   static uint16_t *slot(uint8_t i) { return (uint16_t *)(2 * i); }
+   /* at each start: */
+   idx = (idx + 1) % SLOTS;
+   eeprom_update_word(slot(idx), ++starts);
+   ```
+   ✅
+
+5. **Answer and check.** <span data-check="69.4" data-unit="days" data-label="Life of one location" /> <span data-check="53" data-tol="0" data-label="Locations for 10 years" /> <span data-check="64" data-tol="0" data-label="Slots used" /> <span data-check="12.2" data-unit="years" data-label="Life with 64 slots" /> A controller that fails after ten weeks in the field, while it passed every bench test, is a sign of EEPROM wear. ✅
+
+</Steps>
+
+</details>
+
+### Exercise 5: A crystal clock in power-save
+
+A rain gauge on two AA cells must stamp each bucket tip with the time of day. The watchdog is 10 percent off, so the time moves to Timer2 running from a 32.768 kHz watch crystal on the TOSC pins (the chip runs from its internal 8 MHz). Timer2 then wakes the chip from power-save once a second.
+
+```text title="Exercise 5: Timer2 from the watch crystal"
+ 32.768 kHz ──┬── ÷128 ── 8-bit ── overflow
+  crystal     │           counter   1 per s
+ TOSC1, TOSC2 ┘
+```
+
+**Given:**
+- Crystal 32,768 Hz, 20 ppm; Timer2 prescaler 128 (CS22 and CS20); overflow after 256 counts
+- AS2 is bit 5 of ASSR
+- Power-save about 1.0 µA; each one-second wake 50 µs at 5 mA
+- Watchdog choice: power-down 4.5 µA, oscillator 10 percent off
+
+**Find:** the overflows a second, TCCR2B and ASSR, the time error in a day for each choice, and the average sleep current with the crystal.
+
+<details>
+<summary>**Solution**</summary>
+
+<Steps>
+
+1. **Overflows.** $32{,}768 / 128 / 256 = 1$ a second. ✅
+
+2. **Registers.**
+
+   ```c
+   ASSR   = (1 << AS2);                 /* 0x20: clock Timer2 from TOSC */
+   TCCR2B = (1 << CS22) | (1 << CS20);  /* 0x05: /128 */
+   TIMSK2 = (1 << TOIE2);
+   ISR(TIMER2_OVF_vect) { seconds++; }
+   ```
+   ✅
+
+3. **Error in a day.** Crystal: $20 \times 10^{-6} \times 86{,}400 = 1.7$ s. Watchdog: $0.10 \times 86{,}400 = 8{,}640$ s, 2.4 hours. ✅
+
+4. **Average current with the crystal.** The wake adds $50\ \mu\text{s} \times 5\ \text{mA} / 1\ \text{s} = 0.25\ \mu\text{A}$: $1.0 + 0.25 = 1.25\ \mu\text{A}$, less than the 4.5 µA of the watchdog. ✅
+
+5. **Answer and check.** <span data-check="1" data-tol="0" data-label="Overflows a second" /> <span data-check="5" data-tol="0.5" data-label="TCCR2B (hex is fine)" /> <span data-check="32" data-tol="0.5" data-label="ASSR (hex is fine)" /> <span data-check="1.7" data-unit="s" data-label="Error in a day, crystal" /> <span data-check="1.25" data-unit="µA" data-label="Average sleep current, crystal" /> The crystal gives both a better clock and a lower current: the watchdog's place is as a guard, not as a clock. ✅
+
+</Steps>
+
+</details>
 
 ## Summary
 
