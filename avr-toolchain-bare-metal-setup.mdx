@@ -469,12 +469,193 @@ Data:        116 bytes (5.7% Full)
 <InArticleAd />
 
 
-1. Change the message string to your full name and observe the LED pattern. Time it with a stopwatch to verify the dot and dash durations.
-2. Add Morse codes for digits 0 through 9 to the lookup table. The pattern is systematic: "0" is `-----`, "1" is `.----`, and so on.
-3. Modify the Makefile to produce a `.bin` file in addition to `.hex`. Use `avr-objcopy -O binary` for this.
-4. Add an external LED on PB0 (pin 8): connect the LED's longer leg (anode) to pin 8 through a 220 ohm resistor, and the shorter leg (cathode, the one with the flat edge on the LED body) to GND. Set PB0 as output with `DDRB |= (1 << PB0)` and blink both LEDs with inverted patterns, one on while the other is off.
+The exercises use this lesson's board and rules: a 16 MHz clock, 200 ms for one Morse unit, 32 KB of flash, 2 KB of SRAM, and the size report of `avr-size`. An answer box takes hex (0x...) or decimal.
+
+### Exercise 1: A status light in a pump house
+
+A pump house far from the office has no screen. The beacon of this lesson blinks "OK" on a lamp at the door while the pumps are healthy, and a guard with a phone stopwatch checks it on each round. The message repeats with a word gap after it.
+
+```text title="Exercise 1: one repeat of OK"
+ O = ─── ─── ───   K = ─── • ───
+ ┌──┐ ┌──┐ ┌──┐   ┌──┐ ┌┐ ┌──┐
+ ┘  └─┘  └─┘  └───┘  └─┘└─┘  └─────
+```
+
+**Given:**
+- Dot 1 unit, dash 3 units, gap inside a letter 1 unit, between letters 3, between words 7
+- One unit is 200 ms (`DOT_MS`)
+- O is `---`, K is `-.-`
+
+**Find:** the units in one repeat with its word gap, the time of one repeat, and the time if `F_CPU` says 8 MHz on the 16 MHz board.
+
+<details>
+<summary>**Solution**</summary>
+
+<Steps>
+
+1. **The letter O.** Three dashes and two gaps: $3 \times 3 + 2 \times 1 = 11$ units. ✅
+
+2. **The letter K.** Dash, dot, dash and two gaps: $3 + 1 + 3 + 2 = 9$ units. ✅
+
+3. **One repeat.** $11 + 3 + 9 + 7 = 30$ units, so $30 \times 0.2 = 6.0$ s. ✅
+
+4. **A wrong `F_CPU`.** `_delay_ms()` counts clock cycles worked out from `F_CPU`. With 8 MHz in the code, each delay counts half the cycles it needs, and the board runs them at 16 MHz: every time is half. One repeat takes 3.0 s. ✅
+
+5. **Answer and check.** <span data-check="30" data-tol="0" data-label="Units in one repeat" /> <span data-check="6.0" data-unit="s" data-label="Time of one repeat" /> <span data-check="3.0" data-unit="s" data-label="Time with F_CPU at 8 MHz" /> Ten repeats on the stopwatch must take 60 s. A guard who times 30 s has found a wrong `F_CPU`, not a fault in the pumps. ✅
+
+</Steps>
+
+</details>
+
+### Exercise 2: Will the logger fit in 2 KB?
+
+A tank-level logger grows from the beacon: it reads a sensor, keeps the last readings in an array and prints a table of text. The build prints this size report. Before you add more, find where the memory goes.
+
+```text title="Exercise 2: where SRAM goes"
+ 0x0100                              0x08FF
+ ┌────────┬────────────┬─────┬────────┐
+ │ .data  │   .bss     │free │ stack  │
+ └────────┴────────────┴─────┴────────┘
+```
+
+**Given:**
+- `text` 6,842 bytes, `data` 412 bytes, `bss` 1,128 bytes
+- Flash 32,768 bytes, of which the Nano's bootloader takes 2,048; SRAM 2,048 bytes
+- 300 of the `data` bytes are a fixed table of text messages
+
+**Find:** the flash used, the SRAM used, the SRAM left for the stack, and the SRAM left after the text table moves to flash.
+
+<details>
+<summary>**Solution**</summary>
+
+<Steps>
+
+1. **Flash.** The code and the start values of `.data`: $6{,}842 + 412 = 7{,}254$ bytes. Of the 30,720 bytes left by the bootloader that is 23.6 percent. ✅
+
+2. **SRAM.** `.data` and `.bss`: $412 + 1{,}128 = 1{,}540$ bytes, 75.2 percent of 2,048. ✅
+
+3. **Room for the stack.** $2{,}048 - 1{,}540 = 508$ bytes. Every function call and every interrupt takes some of it, and nothing warns you when it runs into `.bss`. ✅
+
+4. **Move the table to flash.** A table marked `PROGMEM` stays in flash and is not copied into SRAM at the start:
+
+   ```c
+   #include <avr/pgmspace.h>
+   static const char msg_high[] PROGMEM = "Tank high";
+   char c = pgm_read_byte(&msg_high[0]);   /* read one byte from flash */
+   ```
+   SRAM used falls to 1,240 bytes and the stack gets $508 + 300 = 808$ bytes. ✅
+
+5. **Answer and check.** <span data-check="7254" data-unit="bytes" data-tol="0" data-label="Flash used" /> <span data-check="1540" data-unit="bytes" data-tol="0" data-label="SRAM used" /> <span data-check="508" data-unit="bytes" data-tol="0" data-label="SRAM left for the stack" /> <span data-check="808" data-unit="bytes" data-tol="0" data-label="SRAM left after the move" /> Flash is a quarter full and SRAM three quarters: on this chip SRAM runs out first, so fixed text belongs in flash. ✅
+
+</Steps>
+
+</details>
+
+### Exercise 3: Room for the program beside the bootloader
+
+You read the fuses of two boards in a workshop: a Nano reads hfuse 0xDA and an Uno reads 0xDE. The bootloader sits at the top of flash, and its size comes from the BOOTSZ bits of hfuse. The program must end below the bootloader's first address.
+
+**Given:**
+- Flash 32,768 bytes = 16,384 words of 2 bytes
+- hfuse 0xDA: boot section 1,024 words; hfuse 0xDE: 256 words
+- The boot section ends at the last word of flash
+
+**Find:** the first byte address of the bootloader and the bytes left for the program, for each board.
+
+<details>
+<summary>**Solution**</summary>
+
+<Steps>
+
+1. **Nano, 0xDA.** The bootloader starts at word $16{,}384 - 1{,}024 = 15{,}360$ = 0x3C00, which is byte $2 \times 15{,}360 = 30{,}720$ = 0x7800. ✅
+
+2. **Uno, 0xDE.** Word $16{,}384 - 256 = 16{,}128$ = 0x3F00, byte 32,256 = 0x7E00. ✅
+
+3. **Room for the program.** Everything below the first byte of the bootloader: 30,720 bytes on the Nano and 32,256 on the Uno, 1,536 bytes more. ✅
+
+4. **Why it matters.** A program of 31,000 bytes fits on the Uno and not on the Nano. avrdude then stops with an error or, through the bootloader, cannot write the upper pages. ✅
+
+5. **Answer and check.** <span data-check="30720" data-tol="0.5" data-label="Nano: first byte of the bootloader (hex is fine)" /> <span data-check="32256" data-tol="0.5" data-label="Uno: first byte of the bootloader (hex is fine)" /> <span data-check="30720" data-unit="bytes" data-tol="0" data-label="Nano: bytes for the program" /> Datasheets give boot addresses in words and avr-size counts bytes: multiply by 2 before you compare them. ✅
+
+</Steps>
+
+</details>
+
+### Exercise 4: A new chip that blinks far too slowly
+
+A technician puts a new ATmega328P on a small controller board for a conveyor's status lamp, loads the beacon with a programmer, and the first dot lasts several seconds. A new chip runs from its internal 8 MHz oscillator divided by 8 (the CKDIV8 fuse), and the code still says `F_CPU 16000000UL`.
+
+**Given:**
+- Real clock 1 MHz (8 MHz divided by 8)
+- `F_CPU` in the code: 16 MHz; dot 200 ms
+- lfuse 0x62 on a new chip; 0xE2 is the same with CKDIV8 off (8 MHz)
+
+**Find:** the real length of a dot on the new chip, after the fuse is set to 0xE2 with the code unchanged, and the `F_CPU` value that makes the dot right at 8 MHz.
+
+<details>
+<summary>**Solution**</summary>
+
+<Steps>
+
+1. **Cycles the code counts.** `_delay_ms(200)` with `F_CPU` 16 MHz counts $0.2 \times 16 \times 10^6 = 3.2 \times 10^6$ cycles. ✅
+
+2. **At 1 MHz.** $3.2 \times 10^6 / 10^6 = 3.2$ s for one dot, 16 times too long. ✅
+
+3. **At 8 MHz with lfuse 0xE2.** $3.2 \times 10^6 / (8 \times 10^6) = 0.4$ s, still twice too long. ✅
+
+4. **The fix.** Make the code say what the chip runs at; set it in the Makefile so every file agrees:
+
+   ```make
+   F_CPU = 8000000UL
+   CFLAGS += -DF_CPU=$(F_CPU)
+   ```
+   ✅
+
+5. **Answer and check.** <span data-check="3.2" data-unit="s" data-label="Dot at 1 MHz" /> <span data-check="0.4" data-unit="s" data-label="Dot at 8 MHz, code unchanged" /> <span data-check="8000000" data-unit="Hz" data-tol="0" data-label="F_CPU for 8 MHz" /> The ratio of a measured time to the planned one is the ratio of the two clocks: 16 means CKDIV8 is on, 2 means 8 MHz against 16 in the code. ✅
+
+</Steps>
+
+</details>
+
+### Exercise 5: A second lamp that answers the first
+
+The pump house gets a second LED on PB0 (pin 8), so the guard sees a light at every moment: one LED is on while the other is off. Connect the LED's longer leg (anode) to pin 8 through a 220 ohm resistor, and the shorter leg (cathode, the one with the flat edge on the LED body) to GND.
 
 ![Arduino Nano with external LED and 220 ohm resistor on pin 8](https://cdn.siliconwit.com/education/embedded-programming-atmega328p/Nano-LED-resistor.png)
+
+**Given:**
+- Pin high 5.0 V; red LED forward voltage 2.0 V; resistor 220 ohm
+- Built-in LED on PB5, new LED on PB0; pin limit 20 mA in normal work
+
+**Find:** the LED current, the DDRB value that makes both pins outputs, and the code that drives the two LEDs in opposite states.
+
+<details>
+<summary>**Solution**</summary>
+
+<Steps>
+
+1. **Current.** $(5.0 - 2.0) / 220 = 0.0136$ A, 13.6 mA: below the 20 mA of normal work. ✅
+
+2. **DDRB.** Bits 5 and 0: $2^5 + 2^0 = 33$ = 0x21:
+
+   ```c
+   DDRB |= (1 << PB5) | (1 << PB0);     /* DDRB = 0x21 */
+   ```
+   ✅
+
+3. **Opposite states.** Write both bits in one go, so neither LED is ever on with the other:
+
+   ```c
+   static void led_on(void)  { PORTB = (PORTB & ~(1 << PB0)) | (1 << PB5); }
+   static void led_off(void) { PORTB = (PORTB & ~(1 << PB5)) | (1 << PB0); }
+   ```
+   ✅
+
+4. **Answer and check.** <span data-check="13.6" data-unit="mA" data-label="LED current" /> <span data-check="33" data-tol="0.5" data-label="DDRB (hex is fine)" /> A dark external LED with a working built-in one points to a reversed LED or a missing DDRB bit; a weak glow on both points to a pin left as an input with its pull-up on. ✅
+
+</Steps>
+
+</details>
 
 ## Summary
 
