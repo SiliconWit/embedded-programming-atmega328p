@@ -541,10 +541,155 @@ When a device does not answer, measure before you change code: with the bus idle
 <InArticleAd />
 
 
-1. Extend the error checking of the burst read to `bme280_read_reg()`, and return a separate error code for each step that can fail (start, address, register, data). Implement a retry mechanism that tries three times before it reports "no answer".
-2. Display the pressure as altitude using the barometric formula: $\text{altitude} = 44330 \times \left(1 - (P / P_0)^{0.1903}\right)$ meters, where $P_0$ is sea-level pressure (101325 Pa).
-3. Log all three readings over UART (with the driver from the serial communication lesson) in CSV format alongside the OLED display, so you can capture data on a PC.
-4. Add a second I2C device (for example a BH1750 light sensor at address 0x23) and display its readings on the fourth line of the OLED.
+The exercises use this lesson's TWI at 16 MHz: $f_{SCL} = F_{CPU} / (16 + 2 \times \text{TWBR} \times \text{prescaler})$, the address byte is the 7-bit address shifted left by one with the read bit in bit 0, and every byte takes 9 clock pulses (8 bits and the ACK). An answer box takes hex (0x...) or decimal.
+
+### Exercise 1: Two sensors and a faster bus
+
+A greenhouse controller adds a BH1750 light sensor (address 0x23) to the BME280 of the lesson, and moves the bus to 400 kHz, which both accept. A second board in the same greenhouse runs from 8 MHz.
+
+**Given:**
+- $F_{CPU}$ 16 MHz (and 8 MHz for the second board); TWI prescaler 1
+- BH1750 address 0x23 (pin ADDR low), 0x5C (ADDR high)
+
+**Find:** TWBR for 400 kHz at 16 MHz and at 8 MHz, and the BH1750's write and read address bytes with ADDR low.
+
+<details>
+<summary>**Solution**</summary>
+
+<Steps>
+
+1. **TWBR at 16 MHz.** $(16 \times 10^6 / 400{,}000 - 16) / 2 = 12$ = 0x0C. ✅
+
+2. **TWBR at 8 MHz.** $(8 \times 10^6 / 400{,}000 - 16) / 2 = 2$. At 100 kHz it would be 32. ✅
+
+3. **Address bytes.** 0x23 shifted left by one is 0x46 to write, and 0x47 to read. With ADDR high: 0xB8 and 0xB9. ✅
+
+4. **The code.**
+
+   ```c
+   TWSR = 0;                    /* prescaler 1 */
+   TWBR = 12;                   /* 400 kHz at 16 MHz */
+   #define BH1750_W 0x46
+   #define BH1750_R 0x47
+   ```
+   ✅
+
+5. **Answer and check.** <span data-check="12" data-tol="0.5" data-label="TWBR, 16 MHz (hex is fine)" /> <span data-check="2" data-tol="0" data-label="TWBR, 8 MHz" /> <span data-check="70" data-tol="0.5" data-label="Write address byte (hex is fine)" /> <span data-check="71" data-tol="0.5" data-label="Read address byte (hex is fine)" /> A status of 0x20 after the address byte means no device took 0x46: check the ADDR pin before the code. ✅
+
+</Steps>
+
+</details>
+
+### Exercise 2: Pull-ups strong enough for 400 kHz
+
+At 400 kHz the bus of Exercise 1 gives errors, though 100 kHz worked. The lines rise through the pull-ups into the capacitance of the wires and inputs, and I2C at 400 kHz allows at most 300 ns to rise from 30 to 70 percent of VCC (1,000 ns at 100 kHz). A device must be able to pull the line to 0.4 V with 3 mA.
+
+```text title="Exercise 2: one line and its load"
+  +5V ──[Rp]──┬──── SDA
+              │
+           [Cbus]
+              │
+  GND ────────┘
+```
+
+**Given:**
+- Rise from 30 to 70 percent: $t_r = 0.8473 \times R_p \times C_{bus}$
+- $C_{bus}$ 100 pF; pull-ups now 4.7 kΩ; VCC 5 V
+- Sink 3 mA at 0.4 V at most
+
+**Find:** the rise time with 4.7 kΩ, the largest pull-up for 400 kHz, the smallest pull-up, and the rise time with 2.2 kΩ.
+
+<details>
+<summary>**Solution**</summary>
+
+<Steps>
+
+1. **With 4.7 kΩ.** $0.8473 \times 4{,}700 \times 100 \times 10^{-12} = 398$ ns, more than 300 ns: too slow for 400 kHz, fine for 100 kHz. ✅
+
+2. **Largest pull-up.** $300 \times 10^{-9} / (0.8473 \times 100 \times 10^{-12}) = 3{,}541$ Ω. ✅
+
+3. **Smallest pull-up.** $(5 - 0.4) / 0.003 = 1{,}533$ Ω. ✅
+
+4. **The choice.** 2.2 kΩ sits between the two: $t_r = 186$ ns. Remove the 10 kΩ pull-ups on the modules, or count them in parallel. ✅
+
+5. **Answer and check.** <span data-check="398" data-unit="ns" data-label="Rise time with 4.7 kΩ" /> <span data-check="3541" data-unit="Ω" data-label="Largest pull-up" /> <span data-check="1533" data-unit="Ω" data-label="Smallest pull-up" /> <span data-check="186" data-unit="ns" data-label="Rise time with 2.2 kΩ" /> Twice the wire doubles the capacitance and halves the largest pull-up: a long bus needs 100 kHz. ✅
+
+</Steps>
+
+</details>
+
+### Exercise 3: How long the bus is busy
+
+The greenhouse controller reads the 8 data bytes of the BME280 (registers 0xF7 to 0xFE) in one burst. A plan is to log at 100 readings a second for a vent fan test, so the time on the bus matters.
+
+```text title="Exercise 3: one burst read"
+ S EC A F7 A Sr ED A d0 A … d7 N P
+ ┌─┬───┬───┬──┬───┬────────────┬─┐
+ └─┴───┴───┴──┴───┴────────────┴─┘
+```
+
+**Given:**
+- Bytes: address+W (0xEC), register 0xF7, address+R (0xED), 8 data bytes
+- 9 clock periods a byte; count START, repeated START and STOP as one period each
+- Bus 100 kHz (10 µs a period) or 400 kHz (2.5 µs)
+
+**Find:** the bytes in the burst, the clock periods, the time at 100 kHz and at 400 kHz, and the share of the bus at 100 readings a second and 100 kHz.
+
+<details>
+<summary>**Solution**</summary>
+
+<Steps>
+
+1. **Bytes.** $1 + 1 + 1 + 8 = 11$. ✅
+
+2. **Clock periods.** $11 \times 9 + 3 = 102$. ✅
+
+3. **Time.** At 100 kHz: $102 \times 10\ \mu\text{s} = 1.02$ ms; at 400 kHz: 0.255 ms. ✅
+
+4. **Share of the bus.** $100 \times 1.02 = 102$ ms each second: 10 percent at 100 kHz, 2.6 percent at 400 kHz. ✅
+
+5. **Answer and check.** <span data-check="11" data-tol="0" data-label="Bytes" /> <span data-check="102" data-tol="0" data-label="Clock periods" /> <span data-check="1.02" data-unit="ms" data-label="Time at 100 kHz" /> <span data-check="0.255" data-unit="ms" data-label="Time at 400 kHz" /> <span data-check="10.2" data-unit="%" data-label="Bus share" /> One burst is cheaper than 8 single reads, which would send 8 addresses and 8 register numbers more. ✅
+
+</Steps>
+
+</details>
+
+### Exercise 4: Which floor is the lift on?
+
+A service lift in a warehouse carries a BME280 to tell the controller which floor it is at, without counting pulses. At the ground floor the sensor reads 95,000 Pa. The floors are 3.0 m apart, and the barometric formula of the lesson turns pressure into height.
+
+**Given:**
+- $h = 44{,}330 \times (1 - (P / 101{,}325)^{0.1903})$ m
+- Ground floor 95,000 Pa; floors 3.0 m apart
+- Now the sensor reads 205 Pa less than at the ground floor; resolution 0.18 Pa
+
+**Find:** the height of the ground floor above sea level, the pressure change for one floor, the floor the lift is on, and the height of one 0.18 Pa step.
+
+<details>
+<summary>**Solution**</summary>
+
+<Steps>
+
+1. **Ground floor.** $44{,}330 \times (1 - (95{,}000 / 101{,}325)^{0.1903}) = 540.4$ m. ✅
+
+2. **One floor.** At 540 m the pressure falls 11.4 Pa a metre: $3.0 \times 11.4 = 34.2$ Pa a floor. ✅
+
+3. **The floor.** $205 / 34.2 = 6.0$: floor 6. ✅
+
+4. **One step.** $0.18 / 11.4 = 0.016$ m, 1.6 cm. ✅
+
+5. **The code.** Work from the difference to the ground floor, so the weather cancels:
+
+   ```c
+   int8_t floor_now = (int8_t)((p_ground - p_now) / 34.2f + 0.5f);   /* 6 */
+   ```
+   ✅
+
+6. **Answer and check.** <span data-check="540.4" data-unit="m" data-label="Ground floor above sea level" /> <span data-check="34.2" data-unit="Pa" data-label="Pressure change for one floor" /> <span data-check="6" data-tol="0" data-label="Floor" /> <span data-check="1.6" data-unit="cm" data-label="Height of one step" /> The weather moves pressure by up to 100 Pa in a day, three floors: store `p_ground` each time the lift is at the ground floor. ✅
+
+</Steps>
+
+</details>
 
 :::tip[Instrument it]
 A BME280 catches real problems where equipment lives. Inside an electronics enclosure or a server cabinet, rising temperature with rising humidity warns of a failing fan or condensation before it shorts a board; in a cold-chain box or a greenhouse it proves the conditions your goods or crop actually saw. Mount it in moving air, away from warm walls and the regulator, and log it every minute. The ATmega328P can hand the readings to an ESP32 for a broker you run, and the [greenhouse node](/build/greenhouse-node/) build shows the full version with a radiation shield and alerts.
