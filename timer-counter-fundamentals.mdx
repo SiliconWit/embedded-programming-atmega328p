@@ -319,10 +319,194 @@ A timer can also count pulses from outside, and then it is a measuring instrumen
 <InArticleAd />
 
 
-1. Add a third button that mutes the tone by disconnecting the output compare (clear COM1A0 in TCCR1A) and re-enables it on the next press.
-2. Program a melody: store a sequence of note indices and durations in an array, then play them in order using Timer1 for the tone and a delay loop for timing.
-3. Use Timer0 in Normal mode with an overflow interrupt to create a 1 ms system tick. Use this tick to implement a non-blocking button debouncer.
-4. Calculate the exact frequency error for each note in the semitone table. How far off is each note from the ideal frequency, and which notes have the largest error?
+The exercises use this lesson's rules at 16 MHz: in CTC with a toggling pin $f = F_{CPU} / (2 \times N \times (1 + \text{OCR}))$, fast PWM on an 8-bit timer runs at $F_{CPU} / (N \times 256)$ and phase correct PWM at $F_{CPU} / (N \times 510)$, where $N$ is the prescaler. Timer0 and Timer1 offer 1, 8, 64, 256 and 1024; Timer2 also offers 32 and 128. An answer box takes hex (0x...) or decimal.
+
+### Exercise 1: An alarm tone for a cold room
+
+A cold room controller sounds a piezo alarm when the door stays open. The piezo is loudest at its resonance, 2.7 kHz, so the tone should be close to it. Timer1 makes the tone on OC1A as in the lesson. In a later version Timer1 measures a fan speed, and the tone must move to Timer2 (8-bit, pin OC2A, PB3).
+
+```text title="Exercise 1: CTC counter and pin"
+ OCR ─ ─ ─ /│ ─ ─ /│ ─ ─ /│
+         /  │    / │    / │
+       /    │  /   │  /   │
+ OC1A ┌─────┐     ┌─────┐
+ ─────┘     └─────┘     └──
+```
+
+**Given:**
+- $F_{CPU}$ 16 MHz; wanted 2,700 Hz; Timer1 prescaler 8
+- Timer2: compare value at most 255; prescalers 8, 32, 64 to choose from
+
+**Find:** OCR1A and the real frequency with Timer1; the prescaler, OCR2A and real frequency with Timer2; and the register values for Timer2.
+
+<details>
+<summary>**Solution**</summary>
+
+<Steps>
+
+1. **Timer1.** $\text{OCR1A} = 16 \times 10^6 / (2 \times 8 \times 2{,}700) - 1 = 369.4$, so 369. Real: $16 \times 10^6 / (16 \times 370) = 2{,}702.7$ Hz, 0.10 percent high. ✅
+
+2. **Timer2 with prescaler 8.** The same 369 does not fit in 8 bits. ✅
+
+3. **Timer2 with prescaler 32.** $16 \times 10^6 / (64 \times 2{,}700) - 1 = 91.6$, so 92; real $16 \times 10^6 / (64 \times 93) = 2{,}688.2$ Hz, 0.44 percent low. Prescaler 64 gives 45 and 2,717.4 Hz, 0.64 percent high, so 32 is closer. ✅
+
+4. **Timer2 registers.** CTC is WGM21, toggle OC2A is COM2A0, prescaler 32 is CS21 and CS20:
+
+   ```c
+   DDRB  |= (1 << PB3);                    /* OC2A */
+   TCCR2A = (1 << COM2A0) | (1 << WGM21);  /* 0x42 */
+   TCCR2B = (1 << CS21) | (1 << CS20);     /* 0x03: /32 */
+   OCR2A  = 92;
+   ```
+   ✅
+
+5. **Answer and check.** <span data-check="369" data-tol="0" data-label="OCR1A" /> <span data-check="2702.7" data-unit="Hz" data-label="Real frequency, Timer1" /> <span data-check="92" data-tol="0" data-label="OCR2A with prescaler 32" /> <span data-check="2688.2" data-unit="Hz" data-label="Real frequency, Timer2" /> <span data-check="66" data-tol="0.5" data-label="TCCR2A (hex is fine)" /> Both are within half a percent of the resonance, far inside the width of a piezo's peak. ✅
+
+</Steps>
+
+</details>
+
+### Exercise 2: Fast or phase correct for a fan motor
+
+A small 5 V DC fan in an enclosure runs from a logic-level MOSFET on OC0A (PD6). The fan must run at 40 percent. With prescaler 8 the two PWM modes of Timer0 give different frequencies, and the fan's coil whines if the frequency is in the band the ear hears best.
+
+```text title="Exercise 2: the two counters"
+ fast:   /│ /│ /│ /│      single slope
+        / │/ │/ │/ │
+ phase:  /\  /\  /\        up, then down
+        /  \/  \/  \
+```
+
+**Given:**
+- $F_{CPU}$ 16 MHz; prescaler 8
+- Fast PWM duty $(\text{OCR0A} + 1) / 256$; phase correct duty $\text{OCR0A} / 255$
+- Wanted duty 40 percent, non-inverting output on OC0A
+
+**Find:** the frequency of each mode, OCR0A for each, the real duty of the fast mode, and TCCR0A for each mode.
+
+<details>
+<summary>**Solution**</summary>
+
+<Steps>
+
+1. **Frequencies.** Fast: $16 \times 10^6 / (8 \times 256) = 7{,}812.5$ Hz. Phase correct counts up and down, 510 steps: $16 \times 10^6 / (8 \times 510) = 3{,}921.6$ Hz. ✅
+
+2. **Fast PWM value.** $0.40 \times 256 - 1 = 101.4$, so 101: $(101 + 1) / 256 = 39.8$ percent. ✅
+
+3. **Phase correct value.** $0.40 \times 255 = 102$: exactly 40.0 percent. The pulse also stays centred in its period when the duty changes. ✅
+
+4. **Registers.** COM0A1 gives the non-inverting output (bit 7); WGM01 and WGM00 make fast PWM, WGM00 alone phase correct; CS01 is prescaler 8:
+
+   ```c
+   TCCR0A = (1 << COM0A1) | (1 << WGM01) | (1 << WGM00);  /* 0x83 fast  */
+   TCCR0A = (1 << COM0A1) | (1 << WGM00);                 /* 0x81 phase */
+   TCCR0B = (1 << CS01);                                  /* 0x02: /8  */
+   ```
+   ✅
+
+5. **Answer and check.** <span data-check="7812.5" data-unit="Hz" data-label="Fast PWM frequency" /> <span data-check="3921.6" data-unit="Hz" data-label="Phase correct frequency" /> <span data-check="101" data-tol="0" data-label="OCR0A, fast" /> <span data-check="102" data-tol="0" data-label="OCR0A, phase correct" /> <span data-check="131" data-tol="0.5" data-label="TCCR0A, fast (hex is fine)" /> Both frequencies are where the ear hears well; if the whine matters, prescaler 1 puts fast PWM at 62.5 kHz, out of hearing, at the cost of more switching loss in the MOSFET. ✅
+
+</Steps>
+
+</details>
+
+### Exercise 3: A servo that opens an air damper
+
+An air damper in a duct is turned by a hobby servo: a 1.0 ms pulse closes it (0 degrees), a 2.0 ms pulse opens it fully (90 degrees), one pulse every 20 ms. Timer1 in mode 14 (fast PWM, top in ICR1) makes the pulses on OC1A with prescaler 8, so one count is 0.5 µs.
+
+```text title="Exercise 3: one servo period"
+ ICR1 ─ ─ ─ ─ ─ ─ ─ ─ /│ ─ ─
+ OCR1A ─ ─/ ─ ─ ─ ─ /  │
+        /        /     │
+ ┌───┐               ┌───┐
+ ┘   └───────────────┘   └──
+```
+
+**Given:**
+- $F_{CPU}$ 16 MHz; prescaler 8; period 20 ms
+- The pulse lasts $(\text{OCR1A} + 1)$ counts
+- Damper angle a straight line from 1.0 ms (0 degrees) to 2.0 ms (90 degrees)
+
+**Find:** ICR1, OCR1A for 30 degrees, the angle of one count, and TCCR1A and TCCR1B.
+
+<details>
+<summary>**Solution**</summary>
+
+<Steps>
+
+1. **ICR1.** 20 ms at 0.5 µs is 40,000 counts: ICR1 = 39,999 = 0x9C3F. ✅
+
+2. **Pulse for 30 degrees.** $1.0 + 30/90 \times 1.0 = 1.333$ ms, which is 2,666.7 counts, so 2,667 counts and OCR1A = 2,666. ✅
+
+3. **Angle of one count.** 1.0 ms is 2,000 counts for 90 degrees: $90 / 2{,}000 = 0.045$ degree. ✅
+
+4. **Registers.** Mode 14 is WGM13, WGM12 and WGM11; COM1A1 is non-inverting; CS11 is prescaler 8:
+
+   ```c
+   DDRB  |= (1 << PB1);                                 /* OC1A */
+   ICR1   = 39999;
+   OCR1A  = 2666;                                       /* 30 degrees */
+   TCCR1A = (1 << COM1A1) | (1 << WGM11);               /* 0x82 */
+   TCCR1B = (1 << WGM13) | (1 << WGM12) | (1 << CS11);  /* 0x1A */
+   ```
+   ✅
+
+5. **Answer and check.** <span data-check="39999" data-tol="0.5" data-label="ICR1 (hex is fine)" /> <span data-check="2666" data-tol="0" data-label="OCR1A for 30 degrees" /> <span data-check="0.045" data-unit="degree" data-label="Angle of one count" /> <span data-check="130" data-tol="0.5" data-label="TCCR1A (hex is fine)" /> <span data-check="26" data-tol="0.5" data-label="TCCR1B (hex is fine)" /> Write OCR1A only, never ICR1, while the damper runs: the period stays 20 ms and only the pulse moves. ✅
+
+</Steps>
+
+</details>
+
+### Exercise 4: A tachometer from input capture
+
+A Hall sensor reads two magnets on a fan shaft, so it gives two pulses a turn, into ICP1 (PB0). Timer1 runs freely with prescaler 64 (4 µs a count) and copies TCNT1 into ICR1 at each rising edge. Two captures in a row differ by 1,875 counts.
+
+```text title="Exercise 4: two captures"
+ Hall ┌┐          ┌┐          ┌┐
+ ─────┘└──────────┘└──────────┘└──
+      ▲ ICR1 = a  ▲ ICR1 = b
+      │◀─ b - a ─▶│
+```
+
+**Given:**
+- Prescaler 64: one count 4 µs; Timer1 16-bit (65,536 counts)
+- Two pulses each turn; difference between captures 1,875 counts
+
+**Find:** the period, the shaft speed in rpm, the lowest speed before the period no longer fits in 16 bits, and TCCR1B for rising edges with the noise canceller.
+
+<details>
+<summary>**Solution**</summary>
+
+<Steps>
+
+1. **Period.** $1{,}875 \times 4\ \mu\text{s} = 7.5$ ms, so 133.3 pulses a second. ✅
+
+2. **Speed.** Two pulses a turn: $133.3 / 2 = 66.67$ turns a second, $66.67 \times 60 = 4{,}000$ rpm. ✅
+
+3. **Lowest speed.** The longest period that fits is $65{,}536 \times 4\ \mu\text{s} = 262.1$ ms: 3.81 pulses a second, 114 rpm. Slower than that, count overflows too. ✅
+
+4. **Registers and code.** ICNC1 (bit 7) ignores spikes shorter than 4 clock cycles, ICES1 (bit 6) picks rising edges, CS11 and CS10 are prescaler 64. Unsigned subtraction stays right when the counter passes 65,535 between captures:
+
+   ```c
+   TCCR1A = 0;
+   TCCR1B = (1 << ICNC1) | (1 << ICES1) | (1 << CS11) | (1 << CS10);  /* 0xC3 */
+   TIMSK1 = (1 << ICIE1);
+
+   ISR(TIMER1_CAPT_vect) {
+       static uint16_t last;
+       uint16_t now = ICR1;
+       period_counts = now - last;   /* 1875 at 4000 rpm */
+       last = now;
+   }
+   /* rpm = 60 * 250000 / (2 * period_counts) = 7500000 / period_counts */
+   ```
+   ✅
+
+5. **Answer and check.** <span data-check="7.5" data-unit="ms" data-label="Period" /> <span data-check="4000" data-unit="rpm" data-label="Shaft speed" /> <span data-check="114" data-unit="rpm" data-label="Lowest speed" /> <span data-check="195" data-tol="0.5" data-label="TCCR1B (hex is fine)" /> One count in 1,875 is 0.05 percent: input capture measures a fan to 2 rpm with no extra parts. ✅
+
+</Steps>
+
+</details>
 
 ## Summary
 
