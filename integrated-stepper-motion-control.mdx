@@ -647,7 +647,7 @@ Work that must happen on time is done by hardware and interrupts, and work that 
 - GPIO sets the direction before each move and makes the step pulse (high, then low) inside the ISR.
 
 :::tip[Instrument it]
-A stepper's weakness is that it fails silently: overload it and it skips steps, and the open-loop controller never knows, so the job finishes in the wrong place. Add a magnetic encoder (AS5600) or an optical encoder on the shaft to compare commanded steps against real position, and missed steps become visible the instant they happen. An [ESP32 or STM32](/education/sensor-actuator-interfacing-stm32/) reads it, closes the loop, and can stop the job rather than ruin the part, turning open-loop control into closed-loop confidence.
+A stepper fails silently: overload it and it skips steps, the open-loop controller never knows, and the job finishes in the wrong place. Fit an AS5600 magnetic encoder under a diametric magnet on the back of the shaft and compare commanded steps against the real angle, so missed steps show the moment they happen. The controller should stop the job itself when the error grows, because that decision must be fast and local. Log the count of missed steps per job to see a binding axis or a weak supply coming; [siliconwit.io](https://siliconwit.io), our monitoring service, keeps that count as a record over months.
 :::
 
 ## Testing the Controller

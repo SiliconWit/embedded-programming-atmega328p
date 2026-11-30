@@ -560,7 +560,7 @@ The data sheet allows 8 MHz only above about 2.4 V, and two alkaline cells spend
 4. Measure the sleep current as below; far above the expected values means a floating pin or a peripheral left on.
 
 :::tip[Instrument it]
-A field sensor has to do two things you never see: last on its battery and recover on its own. Sleep handles the first, dropping the ATmega to microamps between readings so a coin cell lasts; the watchdog handles the second, resetting a node that has hung so it does not silently stop reporting halfway through the season. A monitor you can forget about is one that sleeps deep and restarts itself, then keeps [sending data](/education/iot-systems/) without a site visit, to a broker you run or to [siliconwit.io](https://siliconwit.io), our monitoring service, which alerts you when a node goes silent; it works with any MQTT client.
+A field sensor must last on its battery and recover on its own. Sleep drops the ATmega to microamps between readings, and the watchdog resets a node that has hung so it does not stop reporting halfway through the season. Measure the real sleep current with a µCurrent or a Nordic PPK2 in series with the battery, because one pin left floating can cost more than the whole sleep budget. Any broker you run can show a silent node; [siliconwit.io](https://siliconwit.io), our monitoring service, alerts you when a node stops reporting or its battery voltage starts to fall.
 :::
 
 ## Measuring Power Consumption
