@@ -439,10 +439,169 @@ The ADC is your bridge to the machine. The code that reads an LDR also reads a 1
 <InArticleAd />
 
 
-1. Add a third LDR and display three bar graphs. Use channels ADC0, ADC1, and ADC2.
-2. Implement oversampling with decimation to get 12-bit effective resolution. Each extra bit needs 4 times more samples, so 2 extra bits need $4^2 = 16$ samples. Take 16 samples, sum them (the sum fits in uint16_t), then right-shift by 2 to get a 12-bit value (0 to 4092).
-3. Stream the raw ADC values over UART (with the driver from the serial communication lesson) at 100 Hz and plot them in real time using a serial plotter or Python script. Observe the noise with and without averaging.
-4. Implement a simple peak detector: track and display the maximum ADC reading seen since the last reset (button press clears the peak).
+The exercises use this lesson's rules: a reading is $\text{adc} = 1024 \times V_{in} / V_{ref}$ (rounded down), so $V = \text{adc} \times V_{ref} / 1024$; the ADC clock should be 50 to 200 kHz; one conversion takes 13 ADC clocks (25 for the first); ADMUX holds REFS1:0 in bits 7 and 6 and the channel in bits 3 to 0; ADCSRA holds ADEN in bit 7 and ADPS2:0 in bits 2 to 0. An answer box takes hex (0x...) or decimal.
+
+### Exercise 1: Enough conversions for a motor monitor?
+
+A small pump motor gets a monitor that reads its current on ADC0 and its supply voltage on ADC1, each 1,000 times a second, and each reading is the average of 4 conversions. Before writing code, check that the ADC is fast enough at full accuracy.
+
+```text title="Exercise 1: one millisecond of conversions"
+ ADC0  ┌──┐┌──┐┌──┐┌──┐
+ ADC1                  ┌──┐┌──┐┌──┐┌──┐
+ ──────┴──┴┴──┴┴──┴┴──┴┴──┴┴──┴┴──┴┴──┴──
+       0 µs                      1000 µs
+```
+
+**Given:**
+- $F_{CPU}$ 16 MHz; ADC prescaler 128 (ADPS2:0 = 111)
+- 2 channels × 1,000 readings a second × 4 conversions
+- Reference AVcc (REFS1:0 = 01)
+
+**Find:** the conversion time, the time available for each conversion, the share of time the ADC is busy, and ADMUX for ADC1 and ADCSRA.
+
+<details>
+<summary>**Solution**</summary>
+
+<Steps>
+
+1. **Conversion time.** $16 \times 10^6 / 128 = 125$ kHz; $13 / 125{,}000 = 104\ \mu\text{s}$. ✅
+
+2. **Time available.** $2 \times 1{,}000 \times 4 = 8{,}000$ conversions a second: $10^6 / 8{,}000 = 125\ \mu\text{s}$ each. ✅
+
+3. **Busy share.** $104 / 125 = 0.83$: the ADC works 83 percent of the time, and 21 µs remain between conversions to switch the channel and store the result. It fits, with little room. Prescaler 64 would give 52 µs, but at 250 kHz, above the 200 kHz for full accuracy. ✅
+
+4. **Registers.**
+
+   ```c
+   ADMUX  = (1 << REFS0) | 1;            /* 0x41: AVcc, ADC1 */
+   ADCSRA = (1 << ADEN) | (1 << ADPS2)
+          | (1 << ADPS1) | (1 << ADPS0); /* 0x87: on, /128 */
+   ```
+   ✅
+
+5. **Answer and check.** <span data-check="104" data-unit="µs" data-label="Conversion time" /> <span data-check="125" data-unit="µs" data-label="Time available for each" /> <span data-check="83" data-unit="%" data-tol="1" data-label="ADC busy" /> <span data-check="65" data-tol="0.5" data-label="ADMUX for ADC1 (hex is fine)" /> <span data-check="135" data-tol="0.5" data-label="ADCSRA (hex is fine)" /> The most the ADC can do at 125 kHz is $125{,}000 / 13 = 9{,}615$ conversions a second; plan for no more than about 80 percent of that. ✅
+
+</Steps>
+
+</details>
+
+### Exercise 2: Motor current from a Hall sensor
+
+An ACS712-05B module sits in series with the 12 V supply of the pump motor. Its output on ADC0 is 2.5 V at zero current and rises 185 mV for each ampere. The monitor reads 589, and must stop the motor when the current passes 4.0 A, the sign of a jammed impeller.
+
+**Given:**
+- Reference AVcc 5.00 V (measured)
+- Sensor: 2.500 V at 0 A, 0.185 V/A
+- Reading now 589; stall limit 4.0 A
+
+**Find:** the voltage and the current now, the current of one ADC step, and the reading that the code compares with for 4.0 A.
+
+<details>
+<summary>**Solution**</summary>
+
+<Steps>
+
+1. **Voltage.** $589 \times 5.00 / 1024 = 2.876$ V. ✅
+
+2. **Current.** $(2.876 - 2.500) / 0.185 = 2.03$ A. ✅
+
+3. **One step.** $5.00 / 1024 = 4.88$ mV, $4.88 / 185 = 0.0264$ A: 26 mA a step. ✅
+
+4. **Limit reading.** $(2.500 + 4.0 \times 0.185) / 5.00 \times 1024 = 663.6$, so stop at 664 or more. Compare raw readings, with no floating point in the loop:
+
+   ```c
+   #define STALL_ADC 664                    /* 4.0 A */
+   if (adc_read_averaged(0) >= STALL_ADC) motor_off();
+   ```
+   ✅
+
+5. **Answer and check.** <span data-check="2.876" data-unit="V" data-label="Voltage" /> <span data-check="2.03" data-unit="A" data-label="Current" /> <span data-check="26.4" data-unit="mA" data-label="Current of one step" /> <span data-check="664" data-tol="0" data-label="Reading for 4.0 A" /> The sensor's output also moves with its 5 V supply, so read both from the same AVcc and the ratio stays right. ✅
+
+</Steps>
+
+</details>
+
+### Exercise 3: A battery monitor on the internal reference
+
+A solar water pump runs from a 12 V lead-acid battery, which must not fall below 11.8 V. A divider of 100 kΩ and 8.2 kΩ brings the battery voltage under the 1.1 V internal reference on ADC2, with 100 nF across the lower resistor to quiet the reading. The ADC reads 840.
+
+```text title="Exercise 3: the divider"
+ +12V ──[100K]──┬──── ADC2
+                │    │
+             [8.2K] [100nF]
+                │    │
+ GND ───────────┴────┘
+```
+
+**Given:**
+- $R_1$ 100 kΩ (top), $R_2$ 8.2 kΩ (bottom); $V_{ref}$ 1.1 V internal (REFS1:0 = 11)
+- Reading 840; battery up to 13.8 V on charge
+- The internal reference lies between 1.0 and 1.2 V on a given chip
+
+**Find:** the divider ratio, the battery voltage, the highest battery voltage the ADC can read, the battery voltage of one step, and ADMUX.
+
+<details>
+<summary>**Solution**</summary>
+
+<Steps>
+
+1. **Ratio.** $(100 + 8.2) / 8.2 = 13.20$. ✅
+
+2. **Battery voltage.** $840 \times 1.1 / 1024 = 0.9023$ V at the pin, $\times 13.20 = 11.91$ V: still above 11.8 V. ✅
+
+3. **Highest reading.** $1.1 \times 13.20 = 14.51$ V, above the 13.8 V of charging. ✅
+
+4. **One step.** $1.1 / 1024 \times 13.20 = 0.0142$ V, 14 mV. ✅
+
+5. **ADMUX.** REFS1 and REFS0 with channel 2: $128 + 64 + 2 = 194$ = 0xC2. ✅
+
+6. **Answer and check.** <span data-check="13.2" data-label="Divider ratio" /> <span data-check="11.91" data-unit="V" data-label="Battery voltage" /> <span data-check="14.51" data-unit="V" data-label="Highest battery voltage read" /> <span data-check="14.2" data-unit="mV" data-label="One step" /> <span data-check="194" data-tol="0.5" data-label="ADMUX (hex is fine)" /> With the reference anywhere from 1.0 to 1.2 V, the same 840 means 10.8 to 13.0 V: measure one battery with a meter and store the correction in EEPROM. ✅
+
+</Steps>
+
+</details>
+
+### Exercise 4: Thirteen bits from a ten-bit ADC
+
+A heat exchanger needs its outlet temperature to finer steps than 10 bits give. Each extra bit needs 4 times more conversions: sum them and shift right. The display of the lesson refreshes 20 times a second and reads two channels.
+
+**Given:**
+- 13 bits: $4^3$ conversions, sum shifted right by 3
+- Conversion 104 µs; two channels; display frame 50 ms
+- Noise of at least one step is needed on the input for the extra bits to be real
+
+**Find:** the conversions for one 13-bit reading, its time, the highest result, the time for two channels, and their share of a frame.
+
+<details>
+<summary>**Solution**</summary>
+
+<Steps>
+
+1. **Conversions.** $4^3 = 64$. ✅
+
+2. **Time.** $64 \times 104\ \mu\text{s} = 6.66$ ms, at most 150 readings a second. ✅
+
+3. **Highest result.** $64 \times 1023 = 65{,}472$ fits in `uint16_t`; shifted right by 3 it is 8,184. ✅
+
+4. **Two channels.** $2 \times 6.66 = 13.3$ ms of each 50 ms frame: 27 percent. ✅
+
+5. **The code.**
+
+   ```c
+   static uint16_t adc_read_13bit(uint8_t ch)
+   {
+       uint16_t sum = 0;                    /* 65,472 at most: fits */
+       for (uint8_t i = 0; i < 64; i++) sum += adc_read(ch);
+       return sum >> 3;                     /* 0 to 8184 */
+   }
+   ```
+   ✅
+
+6. **Answer and check.** <span data-check="64" data-tol="0" data-label="Conversions" /> <span data-check="6.66" data-unit="ms" data-label="Time of one 13-bit reading" /> <span data-check="8184" data-tol="0" data-label="Highest result" /> <span data-check="27" data-unit="%" data-tol="1" data-label="Share of a frame" /> One more bit would need 256 conversions and a `uint32_t` sum, 26.6 ms a channel: more than the frame allows for two. ✅
+
+</Steps>
+
+</details>
 
 ## Summary
 
