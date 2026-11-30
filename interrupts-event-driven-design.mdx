@@ -437,10 +437,176 @@ uint16_t safe_read(void)
 <InArticleAd />
 
 
-1. Replace INT0 with a pin-change interrupt on a different pin (for example PB0). You will need to determine edge direction in the ISR by reading the pin state.
-2. Add a "best time" tracker that remembers the fastest reaction across multiple rounds and prints it after each attempt.
-3. Implement a multi-player version: two buttons on INT0 and INT1, and the firmware reports which player reacted first and by how many milliseconds.
-4. Replace the busy-wait random delay with a sleep-based approach: put the CPU in Idle mode and wake it with the timer interrupt. Measure the current difference with a multimeter.
+The exercises use this lesson's system: a 16 MHz clock, a millisecond counter driven by a compare match interrupt, INT0 on PD2 and INT1 on PD3, and the rule that each interrupt source holds at most one waiting request (its flag). An answer box takes hex (0x...) or decimal.
+
+### Exercise 1: A millisecond tick on Timer2
+
+A conveyor controller needs a 1 ms tick to time a jam (a carton that takes too long to pass a sensor), but Timer1 already drives the stepper of the belt. The tick moves to Timer2, which is 8-bit and offers prescalers 1, 8, 32, 64, 128, 256 and 1024.
+
+**Given:**
+- $F_{CPU}$ 16 MHz; tick 1 ms; CTC mode on Timer2 (WGM21 in TCCR2A)
+- Timer2 prescaler bits: 64 is CS22 alone, 128 is CS22 and CS20
+- The tick counter is `uint16_t` now; a `uint32_t` is planned
+
+**Find:** OCR2A with prescaler 64 and with 128, the values of TCCR2A, TCCR2B (prescaler 64) and TIMSK2, and how long each counter runs before it returns to 0.
+
+<details>
+<summary>**Solution**</summary>
+
+<Steps>
+
+1. **Prescaler 64.** $16 \times 10^6 / 64 = 250{,}000$ counts a second, 250 in 1 ms: OCR2A = 249, which fits in 8 bits. ✅
+
+2. **Prescaler 128.** 125 counts in 1 ms: OCR2A = 124. Both are exact; 64 gives the finer count. ✅
+
+3. **Registers.**
+
+   ```c
+   TCCR2A = (1 << WGM21);     /* 0x02: CTC */
+   TCCR2B = (1 << CS22);      /* 0x04: /64 */
+   OCR2A  = 249;
+   TIMSK2 = (1 << OCIE2A);    /* 0x02 */
+
+   ISR(TIMER2_COMPA_vect) { ms_counter++; }
+   ```
+   ✅
+
+4. **Return to 0.** A `uint16_t` holds 65,536 ms, 65.5 s: a jam timer of a few seconds is fine. A `uint32_t` holds $2^{32}$ ms, 49.7 days. ✅
+
+5. **Answer and check.** <span data-check="249" data-tol="0" data-label="OCR2A, prescaler 64" /> <span data-check="124" data-tol="0" data-label="OCR2A, prescaler 128" /> <span data-check="4" data-tol="0.5" data-label="TCCR2B (hex is fine)" /> <span data-check="65.5" data-unit="s" data-label="uint16_t counter returns to 0 after" /> <span data-check="49.7" data-unit="days" data-label="uint32_t counter returns to 0 after" /> A controller that runs for months needs the 32-bit counter, or subtraction of two readings, which stays right across the return. ✅
+
+</Steps>
+
+</details>
+
+### Exercise 2: A print inside an ISR loses time
+
+A colleague moves the line `uart_puts("Reaction time: 249\r\n")` into `ISR(INT0_vect)` "so it prints at once". After 100 rounds the tester's clock is two seconds behind a stopwatch. While the INT0 ISR runs, other interrupts wait, and Timer1 can hold only one waiting compare match.
+
+```text title="Exercise 2: ticks during the print"
+ tick  │ │ │ │ │ │ │ │ │ │ │ │
+ INT0  ┌──────────────────┐
+ ISR ──┘  print 20 chars  └────
+ ms    counts 1 of these ticks
+```
+
+**Given:**
+- 20 characters at 9,600 baud, 10 bits each, sent by blocking `uart_puts()`
+- Timer1 compare match every 1 ms
+- 100 rounds, one print each
+
+**Find:** the time inside the ISR, the ticks lost at each print, and the time lost over 100 rounds.
+
+<details>
+<summary>**Solution**</summary>
+
+<Steps>
+
+1. **Time in the ISR.** $20 \times 10 / 9{,}600 = 0.0208$ s, 20.8 ms. ✅
+
+2. **Ticks lost.** About 21 compare matches fall in 20.8 ms. The flag OCF1A remembers one of them, so the tick ISR runs once after INT0 returns: about 20 ticks are lost, 20 ms. ✅
+
+3. **Over 100 rounds.** $100 \times 20 = 2{,}000$ ms, the 2 s of the stopwatch. ✅
+
+4. **The fix.** The ISR only records; the main loop prints:
+
+   ```c
+   ISR(INT0_vect) {
+       press_ms = ms_counter;   /* a 16-bit copy: the ISR cannot be interrupted */
+       button_flag = 1;
+   }
+   /* main loop: if (button_flag) { button_flag = 0; print the result; } */
+   ```
+   ✅
+
+5. **Answer and check.** <span data-check="20.8" data-unit="ms" data-label="Time inside the ISR" /> <span data-check="20" data-unit="ticks" data-tol="1" data-label="Ticks lost at each print" /> <span data-check="2" data-unit="s" data-label="Time lost over 100 rounds" /> A clock that falls behind by a fixed amount each time an event happens points to a long ISR, not to the crystal. ✅
+
+</Steps>
+
+</details>
+
+### Exercise 3: A fault that comes three times an hour
+
+A packing machine times each carton with the 16-bit millisecond counter of the lesson. The main loop reads `ms_counter` 2,000 times a second with no atomic block, low byte first. Once in a while a carton is logged as 255 ms slower than it was. The two byte loads are 2 clock cycles (125 ns) apart, and the tick ISR runs every 1 ms.
+
+**Given:**
+- Counter goes from 0x01FF to 0x0200 while the main code reads it
+- Reads 2,000 a second; window between the byte loads 125 ns; tick every 1 ms
+- Only a tick that carries into the high byte (1 tick in 256) gives a wrong high byte
+
+**Find:** the value the main code gets, its error, and the expected number of such faults in one hour.
+
+<details>
+<summary>**Solution**</summary>
+
+<Steps>
+
+1. **The torn value.** The low byte 0xFF is read before the tick, the high byte 0x02 after it: 0x02FF = 767, where the counter held 511 or 512. ✅
+
+2. **Error.** $767 - 512 = 255$ ms. ✅
+
+3. **How often.** A read is torn when a tick falls in its 125 ns window: $125\,\text{ns} / 1\,\text{ms} = 1.25 \times 10^{-4}$. Only 1 tick in 256 carries: $2{,}000 \times 3{,}600 \times 1.25 \times 10^{-4} / 256 = 3.5$ faults an hour. ✅
+
+4. **The fix.**
+
+   ```c
+   uint16_t now;
+   ATOMIC_BLOCK(ATOMIC_RESTORESTATE) { now = ms_counter; }
+   ```
+   ✅
+
+5. **Answer and check.** <span data-check="767" data-tol="0.5" data-label="Value read (hex is fine)" /> <span data-check="255" data-unit="ms" data-tol="1" data-label="Error" /> <span data-check="3.5" data-unit="per hour" data-label="Faults in one hour" /> Three an hour hides in a bench test of a few minutes and fills a shift's log with false slow cartons. ✅
+
+</Steps>
+
+</details>
+
+### Exercise 4: Which player was first?
+
+The two-player tester has a button on INT0 (PD2) and one on INT1 (PD3), both falling edge. Both presses land in the same millisecond, 1,203, so the counter cannot tell them apart. Each ISR also stores TCNT1, which counts in 4 µs steps from 0 to 249 inside each millisecond.
+
+```text title="Exercise 4: inside one millisecond"
+ ms 1203 ┌──────────────────────┐
+ TCNT1   0    37         212   249
+ INT0    ─────┐ A
+ INT1    ──────────────────┐ B
+```
+
+**Given:**
+- Timer1 prescaler 64: one count 4 µs
+- Player A: ms 1,203, TCNT1 37; player B: ms 1,203, TCNT1 212
+- EICRA: ISC01 (bit 1) and ISC11 (bit 3) set a falling edge; EIMSK: INT0 bit 0, INT1 bit 1
+
+**Find:** EICRA and EIMSK, and the time between the two presses.
+
+<details>
+<summary>**Solution**</summary>
+
+<Steps>
+
+1. **EICRA.** Falling edge on both: bits 1 and 3, $2 + 8 = 10$ = 0x0A. ✅
+
+2. **EIMSK.** Both enabled: 0x03. ✅
+
+3. **Time between presses.** Same millisecond, so only TCNT1 differs: $(212 - 37) \times 4\ \mu\text{s} = 700\ \mu\text{s}$. Player A was first by 0.70 ms. ✅
+
+4. **The code.**
+
+   ```c
+   EICRA = (1 << ISC01) | (1 << ISC11);   /* 0x0A */
+   EIMSK = (1 << INT0)  | (1 << INT1);    /* 0x03 */
+
+   ISR(INT0_vect) { a_ms = ms_counter; a_t = TCNT1; a_flag = 1; }
+   ISR(INT1_vect) { b_ms = ms_counter; b_t = TCNT1; b_flag = 1; }
+   /* time in us = (b_ms - a_ms) * 1000 + ((int16_t)b_t - (int16_t)a_t) * 4 */
+   ```
+   ✅
+
+5. **Answer and check.** <span data-check="10" data-tol="0.5" data-label="EICRA (hex is fine)" /> <span data-check="3" data-tol="0.5" data-label="EIMSK (hex is fine)" /> <span data-check="700" data-unit="µs" data-label="Time between presses" /> If both requests wait at the same instant, INT0 runs first because its vector is lower; the TCNT1 copy still gives each press its own time. ✅
+
+</Steps>
+
+</details>
 
 ## Summary
 
