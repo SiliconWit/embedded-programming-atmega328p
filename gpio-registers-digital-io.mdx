@@ -389,10 +389,176 @@ Each pin of the ATmega328P has an internal pull-up of 20K to 50K, switched on by
 <InArticleAd />
 
 
-1. Modify the dice to support values 1 through 8 by adding unique blink patterns for 7 and 8 (for example, alternating flashes).
-2. Replace the delay-based debounce with a state machine that samples the button every 5 ms and requires three consecutive identical readings before accepting a press.
-3. Add a "cheat mode": if you hold the button for more than 2 seconds, always roll a 6.
-4. Measure the current drawn by each LED with a multimeter. Verify it matches the calculation: $I = (5\,\text{V} - V_F) / 220\,\Omega$, where $V_F$ is the LED forward voltage. A red LED with $V_F \approx 2\,\text{V}$ gives $(5 - 2)/220 \approx 13.6\,\text{mA}$.
+The exercises use this lesson's rules: a 1 in a DDRx bit makes the pin an output, PORTx sets an output high or switches on the pull-up of an input, PINx reads the pin, a pin is good for 20 mA in normal work, and an input reads high above 0.6 × VCC (3.0 V at 5 V). An answer box takes hex (0x...) or decimal.
+
+### Exercise 1: The registers of a pump panel
+
+A small pump panel has a green "running" LED on PD2, a red "fault" LED on PD5, a start button on PD6 that connects the pin to ground, and the pump relay's transistor on PB0. At power-on the pump and both LEDs must be off, and the button needs the internal pull-up.
+
+```text title="Exercise 1: the panel pins"
+ PD2 ──[220R]──▶│── GND   running
+ PD5 ──[220R]──▶│── GND   fault
+ PD6 ──[button]── GND     start
+ PB0 ──[560R]── transistor, relay
+```
+
+**Given:**
+- Outputs: PD2, PD5, PB0; input with pull-up: PD6
+- Power-on state: all outputs low
+- Later, while the pump runs: PD2 high, PB0 high
+
+**Find:** DDRD, PORTD at power-on, PORTD while the pump runs, and DDRB, with the code.
+
+<details>
+<summary>**Solution**</summary>
+
+<Steps>
+
+1. **DDRD.** Bits 2 and 5: $4 + 32 = 36$ = 0x24. PD6 stays 0, an input. ✅
+
+2. **PORTD at power-on.** Only bit 6, the pull-up of the button: 64 = 0x40. ✅
+
+3. **PORTD while the pump runs.** Bit 6 and bit 2: $64 + 4 = 68$ = 0x44. Set the bits with OR, so the pull-up is never lost:
+
+   ```c
+   DDRD  = (1 << PD2) | (1 << PD5);      /* 0x24 */
+   PORTD = (1 << PD6);                   /* 0x40: pull-up on, LEDs off */
+   DDRB |= (1 << PB0);                   /* relay transistor */
+
+   if (!(PIND & (1 << PD6))) {           /* start pressed: reads 0 */
+       PORTB |= (1 << PB0);              /* pump on */
+       PORTD |= (1 << PD2);              /* PORTD = 0x44 */
+   }
+   ```
+   ✅
+
+4. **Answer and check.** <span data-check="36" data-tol="0.5" data-label="DDRD (hex is fine)" /> <span data-check="64" data-tol="0.5" data-label="PORTD at power-on (hex is fine)" /> <span data-check="68" data-tol="0.5" data-label="PORTD while the pump runs (hex is fine)" /> <span data-check="1" data-tol="0.5" data-label="DDRB (hex is fine)" /> A plain `PORTD = (1 << PD2)` would switch the pull-up off, and the button would then read at random. ✅
+
+</Steps>
+
+</details>
+
+### Exercise 2: A relay coil is too much for a pin
+
+The pump of Exercise 1 is switched by a 5 V relay. Its coil measures 70 ohm, far more current than a pin can give, so an NPN transistor (2N2222) switches the coil and the pin drives only the base. A diode across the coil takes the voltage spike when the coil switches off.
+
+```text title="Exercise 2: the relay driver"
+        +5V ──┬────────┐
+              │        │
+            [coil]   [diode]
+              │        │
+              ├────────┘
+              C
+ PB0──[Rb]──B  2N2222
+              E
+              │
+             GND
+```
+
+**Given:**
+- Coil 5 V, 70 ohm; transistor drop when fully on 0.2 V (ignore it for the coil current)
+- Base-emitter voltage 0.7 V; for a hard switch, base current one tenth of the collector current
+- Pin high 5.0 V; pin limit 20 mA; resistors from the E12 series
+
+**Find:** the coil current, the base resistor (calculated and chosen), and the base current with the chosen resistor.
+
+<details>
+<summary>**Solution**</summary>
+
+<Steps>
+
+1. **Coil current.** $5 / 70 = 0.0714$ A, 71.4 mA: more than three times the 20 mA of a pin. ✅
+
+2. **Base current.** One tenth: 7.14 mA. ✅
+
+3. **Base resistor.** $(5.0 - 0.7) / 0.00714 = 602$ ohm. The next smaller E12 value, 560 ohm, gives a little more base current and a firmer switch. ✅
+
+4. **With 560 ohm.** $(5.0 - 0.7) / 560 = 7.68$ mA: well under the pin's 20 mA. ✅
+
+5. **The diode.** When the transistor turns off, the coil keeps its current flowing for a moment, and with no path the collector voltage jumps far above 5 V and breaks the transistor. A 1N4148 across the coil, cathode to +5 V, gives the current a path. ✅
+
+6. **Answer and check.** <span data-check="71.4" data-unit="mA" data-label="Coil current" /> <span data-check="602" data-unit="ohm" data-label="Base resistor, calculated" /> <span data-check="560" data-unit="ohm" data-tol="0" data-label="Base resistor, chosen" /> <span data-check="7.68" data-unit="mA" data-label="Base current" /> The pin gives about a tenth of the coil current, and the transistor carries the rest. ✅
+
+</Steps>
+
+</details>
+
+### Exercise 3: A limit switch that bounces
+
+A sliding gate on a conveyor stops at a limit switch on PD6. The switch bounces for up to 5 ms when it opens, and the program counts each edge, so one gate stroke counts as several. A capacitor from the pin to ground slows the rise: the pin must stay below 3.0 V for the whole 5 ms of bounce.
+
+```text title="Exercise 3: the RC filter"
+  +5V ──[10K]──┬──────── PD6
+               │      │
+            [switch] [C]
+               │      │
+  GND ─────────┴──────┘
+```
+
+**Given:**
+- Pull-up 10 kΩ to 5 V; input reads high above 3.0 V (0.6 × VCC)
+- After the switch opens, $V(t) = 5\,(1 - e^{-t/RC})$
+- Bounce up to 5 ms; capacitors: 470 nF or 680 nF
+- Internal pull-up instead: 20 to 50 kΩ
+
+**Find:** the smallest capacitor, the time to 3.0 V with the chosen one, and that time with the internal pull-up at its two limits.
+
+<details>
+<summary>**Solution**</summary>
+
+<Steps>
+
+1. **Time to 3.0 V.** $3 = 5\,(1 - e^{-t/RC})$ gives $t = RC \ln(5/2) = 0.916\,RC$. ✅
+
+2. **Smallest C.** $0.916 \times 10{,}000 \times C = 0.005$ gives $C = 546$ nF. 470 nF is too small (4.3 ms), so choose 680 nF. ✅
+
+3. **With 680 nF.** $0.916 \times 10{,}000 \times 680 \times 10^{-9} = 6.23$ ms, longer than the 5 ms of bounce. ✅
+
+4. **With the internal pull-up.** 20 kΩ: 12.5 ms; 50 kΩ: 31.2 ms. It works, but the delay changes from chip to chip, so keep the 10 kΩ. ✅
+
+5. **Answer and check.** <span data-check="546" data-unit="nF" data-label="Smallest capacitor" /> <span data-check="6.23" data-unit="ms" data-label="Time to 3.0 V, 680 nF" /> <span data-check="12.5" data-unit="ms" data-label="Internal pull-up, 20 kΩ" /> <span data-check="31.2" data-unit="ms" data-label="Internal pull-up, 50 kΩ" /> On a press the switch empties the capacitor at once, so a 100 ohm resistor in series with the switch keeps the contact current near 50 mA. ✅
+
+</Steps>
+
+</details>
+
+### Exercise 4: The next two rolls of the dice
+
+A test of the dice must know what the LFSR gives, so you step it by hand from the seed of the lesson, `0xACE1`, as `roll_dice()` does.
+
+**Given:**
+- Shift the 16-bit value right by one; if the bit that fell off was 1, XOR with `0xB400`
+- The dice value is `(lfsr % 6) + 1`
+
+**Find:** the LFSR value after the first and the second step, and the dice value of each.
+
+<details>
+<summary>**Solution**</summary>
+
+<Steps>
+
+1. **First step.** 0xACE1 ends in 1. Shifted it is 0x5670; XOR 0xB400 gives 0xE270 = 57,968. ✅
+
+2. **First dice value.** $57{,}968 = 6 \times 9{,}661 + 2$, so the dice shows $2 + 1 = 3$. ✅
+
+3. **Second step.** 0xE270 ends in 0: only the shift, 0x7138 = 28,984. $28{,}984 = 6 \times 4{,}830 + 4$, so the dice shows 5. ✅
+
+4. **The check in code.** Run the steps on the PC with the same rule:
+
+   ```c
+   uint16_t l = 0xACE1;
+   for (int i = 0; i < 2; i++) {
+       uint8_t lsb = l & 1; l >>= 1; if (lsb) l ^= 0xB400;
+       printf("0x%04X -> %u\n", l, l % 6 + 1);   /* 0xE270 -> 3, 0x7138 -> 5 */
+   }
+   ```
+   ✅
+
+5. **Answer and check.** <span data-check="57968" data-tol="0.5" data-label="LFSR after step 1 (hex is fine)" /> <span data-check="3" data-tol="0" data-label="Dice value 1" /> <span data-check="28984" data-tol="0.5" data-label="LFSR after step 2 (hex is fine)" /> <span data-check="5" data-tol="0" data-label="Dice value 2" /> The same seed gives the same rolls on every board: the press time, not the rule, makes the dice fair. ✅
+
+</Steps>
+
+</details>
 
 ## Summary
 
