@@ -506,10 +506,154 @@ A simulation of this program gave `511,24.9` for 2.50 V on A0, an empty field at
 <InArticleAd />
 
 
-1. Implement the ring-buffer based TX from the code earlier in this lesson. Verify that the main loop no longer blocks during UART transmission by toggling an LED and observing that it does not stutter.
-2. Add RX capability: send single-character commands from the PC to change the sample rate. For example, "1" for 1 Hz, "5" for 5 Hz, "0" to pause.
-3. Redirect `printf` to UART by implementing a custom `uart_putchar` function and assigning it with `fdevopen`. Then use `printf("%.1f\r\n", temp)` instead of manual string formatting.
-4. Calculate and print a running average of the last 10 temperature readings alongside the instantaneous value.
+The exercises use this lesson's rules at 16 MHz: $\text{UBRR} = F_{CPU} / (16 \times \text{BAUD}) - 1$ in normal mode and $F_{CPU} / (8 \times \text{BAUD}) - 1$ with U2X0, rounded to the nearest whole number; 8N1 sends 10 bits a character; the thermistor divider gives $R = 10{,}000 \times (1024 - \text{adc}) / \text{adc}$ and $1/T = 1/298.15 + \ln(R/10{,}000) / 3950$. An answer box takes hex (0x...) or decimal.
+
+### Exercise 1: A Bluetooth module at 115,200 baud
+
+A field technician wants to read a pump logger from a phone, through an HC-05 Bluetooth module fixed at 115,200 baud. The module, like most adapters, needs the error under about 2 percent.
+
+**Given:**
+- $F_{CPU}$ 16 MHz; wanted 115,200 baud
+- U2X0 is bit 1 of UCSR0A
+- A board can be built with a 14.7456 MHz crystal instead
+
+**Find:** UBRR and the error in normal mode, UBRR and the error with U2X0, and UBRR with the 14.7456 MHz crystal.
+
+<details>
+<summary>**Solution**</summary>
+
+<Steps>
+
+1. **Normal mode.** $16 \times 10^6 / (16 \times 115{,}200) - 1 = 7.68$, so 8: real $16 \times 10^6 / (16 \times 9) = 111{,}111$ baud, 3.5 percent slow. Too much. ✅
+
+2. **With U2X0.** $16 \times 10^6 / (8 \times 115{,}200) - 1 = 16.36$, so 16: real $16 \times 10^6 / (8 \times 17) = 117{,}647$ baud, 2.1 percent fast. At the limit: it often works, and fails with a cheap module that is itself off by 1 percent the other way. ✅
+
+3. **The 14.7456 MHz crystal.** $14{,}745{,}600 / (16 \times 115{,}200) - 1 = 7$, a whole number: 0 percent error. The crystal is chosen for this reason. ✅
+
+4. **The code on the 16 MHz board.**
+
+   ```c
+   UCSR0A = (1 << U2X0);    /* 0x02: double speed */
+   UBRR0  = 16;             /* 117,647 baud, +2.1 % */
+   UCSR0B = (1 << TXEN0) | (1 << RXEN0);
+   UCSR0C = (1 << UCSZ01) | (1 << UCSZ00);
+   ```
+   ✅
+
+5. **Answer and check.** <span data-check="8" data-tol="0" data-label="UBRR, normal" /> <span data-check="3.5" data-unit="%" data-tol="0.1" data-label="Error, normal (slow)" /> <span data-check="16" data-tol="0" data-label="UBRR, U2X0" /> <span data-check="2.1" data-unit="%" data-tol="0.1" data-label="Error, U2X0" /> <span data-check="7" data-tol="0" data-label="UBRR, 14.7456 MHz" /> If the board must stay at 16 MHz, set the module to 38,400 baud: UBRR 25, 0.16 percent. ✅
+
+</Steps>
+
+</details>
+
+### Exercise 2: How fast can the logger send?
+
+The thermistor logger is moved to a motor test bench and must log 50 lines a second. Each line is like `12345,600,33.0` followed by `\r\n`. A plant network adapter on the same bench wants 8E1 (8 data bits, even parity, 1 stop bit) instead of 8N1.
+
+```text title="Exercise 2: the character '3' in 8N1"
+ idle  St D0 D1 D2 D3 D4 D5 D6 D7 Sp
+ ──┐   ┌─────┐     ┌─────┐     ┌───
+   └───┘     └─────┘     └─────┘
+```
+
+**Given:**
+- 9,600 baud; 16 characters a line
+- 8N1: 10 bits a character; 8E1: 11 bits
+- The character '3' is 0x33
+
+**Find:** the time of one line in 8N1, the most lines a second, the share of each second the line takes at 50 lines a second, and the time of one line in 8E1.
+
+<details>
+<summary>**Solution**</summary>
+
+<Steps>
+
+1. **One line, 8N1.** $16 \times 10 / 9{,}600 = 0.01667$ s, 16.7 ms. ✅
+
+2. **Most lines a second.** $1 / 0.01667 = 60$ lines. ✅
+
+3. **At 50 lines a second.** $50 \times 16.7 = 833$ ms of each second, 83 percent: a blocking `uart_puts()` leaves the loop 17 percent of its time, so use the ring buffer, or 38,400 baud. ✅
+
+4. **The character '3'.** 0x33 is 0011 0011; sent D0 first: 1, 1, 0, 0, 1, 1, 0, 0. It has four ones, so the even parity bit is 0. ✅
+
+5. **One line, 8E1.** $16 \times 11 / 9{,}600 = 18.3$ ms. ✅
+
+6. **Answer and check.** <span data-check="16.7" data-unit="ms" data-label="One line, 8N1" /> <span data-check="60" data-tol="0" data-label="Most lines a second" /> <span data-check="83" data-unit="%" data-tol="1" data-label="Share of each second" /> <span data-check="18.3" data-unit="ms" data-label="One line, 8E1" /> Line rate times bits per line must stay well below the baud rate; at 83 percent one longer line loses a reading. ✅
+
+</Steps>
+
+</details>
+
+### Exercise 3: A burst into a 64-byte ring buffer
+
+The bench logger sends three lines of 24 characters at once each second (current, temperature, speed) through the 64-byte ring buffer of the lesson. The buffer keeps one place empty to tell full from empty, so it holds 63 characters. The main loop must also read a speed sensor every 5 ms.
+
+```text title="Exercise 3: the burst and the buffer"
+ burst 72 ┌────────────────┬──┐
+          │  63 in buffer  │ 9│ wait
+          └────────────────┴──┘
+```
+
+**Given:**
+- Burst: $3 \times 24$ characters; 9,600 baud, 10 bits a character
+- Buffer 64 bytes, 63 usable; ignore the bytes the USART hardware itself holds
+
+**Find:** the time to send the burst, how long `tx_puts()` blocks the main loop, and the smallest power-of-two buffer that never blocks.
+
+<details>
+<summary>**Solution**</summary>
+
+<Steps>
+
+1. **Burst.** 72 characters: $72 \times 10 / 9{,}600 = 75$ ms on the wire. ✅
+
+2. **Blocking.** 63 go into the buffer at once. The last 9 wait for places: $9 \times 1.042 = 9.4$ ms with the main loop stopped, longer than its 5 ms sensor period. ✅
+
+3. **Buffer that never blocks.** 72 characters need 73 places: the next power of two is 128, which keeps the `% TX_BUF_SIZE` a cheap mask. It costs 128 bytes of the 2 KB of SRAM. ✅
+
+4. **The code.**
+
+   ```c
+   #define TX_BUF_SIZE 128                 /* holds 127 */
+   uint8_t next = (tx_head + 1) & (TX_BUF_SIZE - 1);
+   ```
+   ✅
+
+5. **Answer and check.** <span data-check="75" data-unit="ms" data-label="Time to send the burst" /> <span data-check="9.4" data-unit="ms" data-label="Main loop blocked" /> <span data-check="128" data-unit="bytes" data-tol="0" data-label="Buffer that never blocks" /> A buffer is sized by the largest burst, not by the average: 72 bytes a second is only 7.5 percent of the line. ✅
+
+</Steps>
+
+</details>
+
+### Exercise 4: A warm motor frame
+
+The thermistor of the logger is now glued to the frame of a small pump motor. After an hour of running the log shows `adc_raw` 780. The maintenance team asks two things: how hot is the frame, and is one ADC step fine enough to see a change of a tenth of a degree?
+
+**Given:**
+- Divider: thermistor from 5 V to A0, 10 kΩ from A0 to ground
+- $R_0$ 10 kΩ at 298.15 K; $B$ 3,950
+- Reading 780 now; 512 at 25 °C
+
+**Find:** the thermistor resistance, the frame temperature, and the temperature change of one ADC step at 25 °C and at this reading.
+
+<details>
+<summary>**Solution**</summary>
+
+<Steps>
+
+1. **Resistance.** $10{,}000 \times (1024 - 780) / 780 = 3{,}128$ Ω. ✅
+
+2. **Temperature.** $1/T = 1/298.15 + \ln(3{,}128 / 10{,}000) / 3950 = 0.0030598$, so $T = 326.8$ K = 53.7 °C. ✅
+
+3. **One step at 25 °C.** Reading 513 gives 25.09 °C: 0.088 °C a step. ✅
+
+4. **One step at 780.** Reading 781 gives 53.81 °C: 0.146 °C a step. The divider is steepest near 25 °C, where the two resistances are equal, and flatter as the motor warms. ✅
+
+5. **Answer and check.** <span data-check="3128" data-unit="Ω" data-label="Thermistor resistance" /> <span data-check="53.7" data-unit="°C" data-tol="0.1" data-label="Frame temperature" /> <span data-check="0.088" data-unit="°C" data-label="One step at 25 °C" /> <span data-check="0.146" data-unit="°C" data-label="One step at 53.7 °C" /> For tenths at 55 °C, use a fixed resistor near the thermistor's value there (about 3 kΩ: 0.11 °C a step) and average 16 readings. ✅
+
+</Steps>
+
+</details>
 
 ## Summary
 
