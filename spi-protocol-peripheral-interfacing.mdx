@@ -443,10 +443,170 @@ The SSD1306 accepts up to about 10 MHz, so the default F_CPU/4 (4 MHz) is safe. 
 <InArticleAd />
 
 
-1. Scale the font to 2x or 3x size for larger digits on the display. Multiply each bit in the font data to create bigger pixels.
-2. Add a start/stop button: press to pause the clock, press again to resume. Show a "PAUSED" indicator on the display.
-3. Implement a simple graphic: draw a horizontal progress bar that fills across the bottom of the screen each second, then resets.
-4. Measure the time it takes to flush the entire framebuffer to the display. Calculate the theoretical minimum based on the SPI clock speed and 1024 bytes.
+The exercises use this lesson's SPI at 16 MHz: SPCR holds SPE (bit 6), MSTR (bit 4), CPOL (bit 3), CPHA (bit 2) and SPR1:0 (bits 1 and 0), SPSR holds SPI2X (bit 0), and one byte takes 8 clock periods. An answer box takes hex (0x...) or decimal.
+
+### Exercise 1: How long does the screen take?
+
+An operator panel on a packing line shows its count on the SSD1306 of this lesson, and the count must change without a visible flicker. A logic analyser shows that one `oled_flush()` of the 1,024-byte framebuffer takes 2.90 ms at the lesson's 4 MHz.
+
+**Given:**
+- SPI clock 4 MHz (SPCR = SPE | MSTR); 1,024 bytes a flush
+- Measured flush 2.90 ms
+- SPI2X doubles the clock to 8 MHz
+
+**Find:** the shortest possible flush at 4 MHz, the time lost for each byte and its clock cycles, and the flush time with SPI2X.
+
+<details>
+<summary>**Solution**</summary>
+
+<Steps>
+
+1. **Shortest flush.** $1{,}024 \times 8 / 4 \times 10^6 = 2.048$ ms. ✅
+
+2. **Time per byte.** $2.90 / 1{,}024 = 2.83\ \mu\text{s}$, of which 2.00 µs is the transfer: 0.83 µs, about 13 cycles, goes to the loop, the wait on SPIF and the write of the next byte. ✅
+
+3. **With SPI2X.** The transfer halves to 1.00 µs, the 0.83 µs stays: $1{,}024 \times 1.83 = 1.88$ ms, not 1.02. ✅
+
+4. **The code.**
+
+   ```c
+   SPCR = (1 << SPE) | (1 << MSTR);   /* 0x50 */
+   SPSR = (1 << SPI2X);               /* 8 MHz, inside the SSD1306's 10 MHz */
+   ```
+   ✅
+
+5. **Answer and check.** <span data-check="2.048" data-unit="ms" data-label="Shortest flush at 4 MHz" /> <span data-check="13.3" data-unit="cycles" data-tol="1" data-label="Cycles lost for each byte" /> <span data-check="1.88" data-unit="ms" data-label="Flush with SPI2X" /> <span data-check="80" data-tol="0.5" data-label="SPCR (hex is fine)" /> Doubling the clock saves only a third here: past a point the loop, not the bus, sets the speed. ✅
+
+</Steps>
+
+</details>
+
+### Exercise 2: A thermocouple on the same bus
+
+A small kiln for drying parts gets a K-type thermocouple through a MAX31855 converter, on the same SCK and MISO as the display, with its own CS on PD7. It sends 32 bits, most significant first, and needs no data from the master. Bits 31 to 18 are the thermocouple temperature (14 bits, signed, 0.25 °C a step), bit 16 is a fault flag, and bits 15 to 4 the converter's own temperature (12 bits, 0.0625 °C).
+
+```text title="Exercise 2: the first byte"
+ CS   ──┐                    ┌──
+        └────────────────────┘
+ SCK     ┌┐┌┐┌┐┌┐┌┐┌┐┌┐┌┐
+ ────────┘└┘└┘└┘└┘└┘└┘└┘└───
+ MISO    0  0  0  1  1  0  0  1
+```
+
+**Given:**
+- Bytes read: 0x19, 0x40, 0x1B, 0x20
+- MAX31855: SPI mode 0, at most 5 MHz
+- SPI clock 4 MHz
+
+**Find:** the thermocouple temperature, the fault flag, the converter's temperature, and the time to read the 4 bytes.
+
+<details>
+<summary>**Solution**</summary>
+
+<Steps>
+
+1. **The 32-bit word.** 0x19401B20. ✅
+
+2. **Thermocouple.** Shift right by 18: 0x650 = 1,616, positive. $1{,}616 \times 0.25 = 404.0$ °C. ✅
+
+3. **Fault flag.** Bit 16 of 0x19401B20 is the lowest bit of 0x40: 0, no fault. ✅
+
+4. **Converter temperature.** Bits 15 to 4: 0x1B20 shifted right by 4 is 0x1B2 = 434, $434 \times 0.0625 = 27.1$ °C. ✅
+
+5. **Read time and code.** $32 / 4 \times 10^6 = 8\ \mu\text{s}$, and 4 MHz is inside the 5 MHz limit:
+
+   ```c
+   PORTD &= ~(1 << PD7);                      /* CS low */
+   uint32_t w = 0;
+   for (uint8_t i = 0; i < 4; i++) w = (w << 8) | spi_transfer(0x00);
+   PORTD |= (1 << PD7);                       /* CS high */
+   int16_t tc = (int32_t)w >> 18;             /* 1616 */
+   float t_c = tc * 0.25f;                    /* 404.0 */
+   ```
+   ✅
+
+6. **Answer and check.** <span data-check="404.0" data-unit="°C" data-label="Thermocouple temperature" /> <span data-check="0" data-tol="0" data-label="Fault flag" /> <span data-check="27.1" data-unit="°C" data-tol="0.1" data-label="Converter temperature" /> <span data-check="8" data-unit="µs" data-label="Time to read 4 bytes" /> Keep the display's CS high while the converter talks: two slaves with CS low at once both drive MISO. ✅
+
+</Steps>
+
+</details>
+
+### Exercise 3: An accelerometer in mode 3
+
+A vibration check on a pump bearing adds an ADXL345 accelerometer on the bus. It works only in SPI mode 3 and at most 5 MHz, and its CS is on PD4. Between transfers the code must switch the SPI settings back for the display (mode 0, 4 MHz).
+
+```text title="Exercise 3: two slaves, two modes"
+ PB5 SCK  ──┬──────────┬───
+ PB3 MOSI ──┼──────────┼───
+          OLED      ADXL345
+ PB2 CS ────┘   PD4 CS ┘
+```
+
+**Given:**
+- Mode 3: CPOL = 1, CPHA = 1; wanted clock 1 MHz (divider 16: SPR0 = 1, SPI2X = 0)
+- SPCR bits: SPE 6, MSTR 4, CPOL 3, CPHA 2, SPR0 0
+
+**Find:** SPCR for the accelerometer and SPCR for the display.
+
+<details>
+<summary>**Solution**</summary>
+
+<Steps>
+
+1. **Accelerometer.** $64 + 16 + 8 + 4 + 1 = 93$ = 0x5D. ✅
+
+2. **Display.** SPE and MSTR only: $64 + 16 = 80$ = 0x50. ✅
+
+3. **The code.** Set the mode before CS goes low, never during a transfer:
+
+   ```c
+   static void spi_use_adxl(void) { SPCR = 0x5D; SPSR = 0; }  /* mode 3, 1 MHz */
+   static void spi_use_oled(void) { SPCR = 0x50; SPSR = 0; }  /* mode 0, 4 MHz */
+   ```
+   ✅
+
+4. **Answer and check.** <span data-check="93" data-tol="0.5" data-label="SPCR, accelerometer (hex is fine)" /> <span data-check="80" data-tol="0.5" data-label="SPCR, display (hex is fine)" /> In mode 3 the clock rests high; a CS that falls while SCK is still low from mode 0 can make the slave count one edge too many. ✅
+
+</Steps>
+
+</details>
+
+### Exercise 4: Bigger digits for a far reader
+
+The panel of Exercise 1 must be read from 3 m away, so the clock digits are drawn at 2 or 3 times the 5x7 font. Each character takes its width plus one blank column, both scaled. The text is `HH:MM:SS`, 8 characters, on a display 128 pixels wide.
+
+**Given:**
+- Font 5 × 7 pixels plus 1 blank column; scale 2 or 3
+- Display 128 × 64; framebuffer 1,024 bytes of the 2,048 bytes of SRAM
+
+**Find:** the width of the text at scale 2 and at scale 3, the height at scale 3, and the share of SRAM the framebuffer takes.
+
+<details>
+<summary>**Solution**</summary>
+
+<Steps>
+
+1. **Scale 2.** $8 \times (5 + 1) \times 2 = 96$ pixels: fits, with 16 on each side. ✅
+
+2. **Scale 3.** $8 \times 6 \times 3 = 144$ pixels: does not fit in 128. Height $7 \times 3 = 21$ pixels would fit. ✅
+
+3. **The choice.** Scale 3 for `HH:MM` alone ($5 \times 18 = 90$ pixels) and the seconds at scale 1, or scale 2 for all. ✅
+
+4. **The code.** Each font bit becomes an `s` by `s` block:
+
+   ```c
+   for (uint8_t col = 0; col < 5; col++)
+       for (uint8_t row = 0; row < 7; row++)
+           if (font[c][col] & (1 << row))
+               fill_rect(x + col * s, y + row * s, s, s);
+   ```
+   ✅
+
+5. **Answer and check.** <span data-check="96" data-unit="pixels" data-tol="0" data-label="Width at scale 2" /> <span data-check="144" data-unit="pixels" data-tol="0" data-label="Width at scale 3" /> <span data-check="21" data-unit="pixels" data-tol="0" data-label="Height at scale 3" /> <span data-check="50" data-unit="%" data-tol="0" data-label="SRAM for the framebuffer" /> Scaling costs no memory: the framebuffer stays 1,024 bytes, half the SRAM, whatever the size of the digits. ✅
+
+</Steps>
+
+</details>
 
 ## Summary
 
