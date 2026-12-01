@@ -107,22 +107,20 @@ This lesson uses three kinds. On INT0 and INT1 you choose the edge that fires: a
 
 The vectors form a table at the start of flash, one entry for each interrupt source. In C you write `ISR(INT0_vect)` and the compiler places the jump in the right entry.
 
-```text
-  Address  Source           Name in C
-  -------  ---------------  ----------------
-  0x0000   RESET            (start of program)
-  0x0002   INT0             INT0_vect
-  0x0004   INT1             INT1_vect
-  0x0006   PCINT0           PCINT0_vect
-  0x0008   PCINT1           PCINT1_vect
-  0x000A   PCINT2           PCINT2_vect
-  0x000C   WDT              WDT_vect
-   ...      ...              ...
-  0x0016   TIMER1_COMPA     TIMER1_COMPA_vect
-   ...      ...              ...
-  0x0024   USART_RX         USART_RX_vect
-  0x0026   USART_UDRE       USART_UDRE_vect
-```
+| Address | Source | Name in C |
+|---|---|---|
+| 0x0000 | RESET | (start of program) |
+| 0x0002 | INT0 | `INT0_vect` |
+| 0x0004 | INT1 | `INT1_vect` |
+| 0x0006 | PCINT0 | `PCINT0_vect` |
+| 0x0008 | PCINT1 | `PCINT1_vect` |
+| 0x000A | PCINT2 | `PCINT2_vect` |
+| 0x000C | WDT | `WDT_vect` |
+| ... | ... | ... |
+| 0x0016 | TIMER1_COMPA | `TIMER1_COMPA_vect` |
+| ... | ... | ... |
+| 0x0024 | USART_RX | `USART_RX_vect` |
+| 0x0026 | USART_UDRE | `USART_UDRE_vect` |
 
 An interrupt fires only when three switches in a row are all on, each set by its own line below:
 
